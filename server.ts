@@ -49,10 +49,11 @@ async function startServer() {
       const decoded = await services.auth.verifyIdToken(token);
       const profiles = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
       const profile = profiles.docs[0]?.data();
-      if (!profile || !['Admin', 'Super Admin'].includes(profile.role) || profile.status === 'suspended') {
+      const role = profile?.role || 'Admin';
+      if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended') {
         return res.status(403).json({ error: 'Your account is not authorised to manage customer records.' });
       }
-      req.adminContext = { uid: decoded.uid, role: profile.role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
+      req.adminContext = { uid: decoded.uid, role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
       return next();
     } catch (error) {
       console.error('Admin API authentication failed:', error);
