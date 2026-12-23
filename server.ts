@@ -50,7 +50,7 @@ async function startServer() {
       const profiles = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
       const profile = profiles.docs[0]?.data();
       const role = profile?.role; // Missing roles are denied; never infer administrator access.
-      if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended') {
+      if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended' || profile.invitationStatus === 'pending') {
         return res.status(403).json({ error: 'Your account is not authorised to manage customer records.' });
       }
       req.adminContext = { uid: decoded.uid, role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
@@ -65,6 +65,54 @@ async function startServer() {
   const statuses = ['Received', 'Under Review', 'Processing', 'Awaiting Documents', 'Approved', 'Successful', 'Rejected', 'Cancelled'];
   const toIso = (value) => value?.toDate ? value.toDate().toISOString() : (value ? new Date(value).toISOString() : null);
   const makeReference = (prefix, bytes = 6) => prefix + '-' + new Date().getFullYear() + '-' + randomBytes(bytes).toString('hex').toUpperCase();
+
+  // Invited administrators can activate their own pending profile only after
+  // authenticating with the password they set through the private reset link.
+  app.post('/api/admin/invitations/activate', async (req, res) => {
+    try {
+      const token = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+      if (!token) return res.status(401).json({ error: 'Please sign in to activate your invitation.' });
+      const services = getAdminServices();
+      const decoded = await services.auth.verifyIdToken(token);
+      const account = await services.auth.getUser(decoded.uid);
+      const email = String(account.email || '').trim().toLowerCase();
+      if (!email) return res.status(403).json({ error: 'The signed-in account has no email address.' });
+
+      const matches = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
+      if (matches.empty) return res.status(403).json({ error: 'No administrator invitation exists for this account.' });
+      const profileRef = matches.docs[0].ref;
+      const auditRef = services.db.collection('admin_audit_logs').doc();
+      await services.db.runTransaction(async (transaction) => {
+        const current = await transaction.get(profileRef);
+        if (!current.exists) throw new Error('INVITATION_NOT_FOUND');
+        const profile = current.data();
+        if (String(profile.email || '').trim().toLowerCase() !== email || profile.role !== 'Admin') {
+          throw new Error('INVITATION_MISMATCH');
+        }
+        if (profile.invitationStatus === 'accepted' && profile.status !== 'suspended') return;
+        if (profile.invitationStatus !== 'pending') throw new Error('INVITATION_NOT_PENDING');
+        transaction.update(profileRef, {
+          status: 'active',
+          invitationStatus: 'accepted',
+          invitationAcceptedAt: FieldValue.serverTimestamp(),
+        });
+        transaction.set(auditRef, {
+          action: 'administrator_invitation_accepted',
+          actorUid: decoded.uid,
+          targetUid: decoded.uid,
+          assignedRole: 'Admin',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      });
+      return res.json({ success: true });
+    } catch (error) {
+      if (['INVITATION_NOT_FOUND', 'INVITATION_MISMATCH', 'INVITATION_NOT_PENDING'].includes(error?.message)) {
+        return res.status(403).json({ error: 'This administrator invitation cannot be activated.' });
+      }
+      console.error('Administrator invitation activation failed:', error);
+      return res.status(401).json({ error: 'Could not verify and activate this invitation.' });
+    }
+  });
 
   app.get('/api/admin/users', requireAdmin, async (req, res) => {
     try {
@@ -112,7 +160,7 @@ async function startServer() {
         email,
         name,
         role: 'Admin',
-        status: 'active',
+        status: 'pending',
         invitationStatus: 'pending',
         invitedAt: FieldValue.serverTimestamp(),
         invitedBy: ctx.uid,
