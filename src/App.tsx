@@ -27,6 +27,7 @@ import AdminProfile from './pages/admin/AdminProfile';
 import AdminUsers from './pages/admin/AdminUsers';
 import ResetPassword from './pages/ResetPassword';
 import AdminCustomers from './pages/admin/AdminCustomers';
+import AdminCustomerReviews from './pages/admin/AdminCustomerReviews';
 import TrackServicePage from './pages/TrackServicePage';
 import LoadingScreen from './components/LoadingScreen';
 
@@ -76,6 +77,7 @@ export default function App() {
             <Route path="subscribers" element={<AdminSubscribers />} />
             <Route path="messages" element={<AdminMessages />} />
             <Route path="customers" element={<AdminCustomers />} />
+            <Route path="customer-reviews" element={<AdminCustomerReviews />} />
             <Route path="settings" element={
               <SuperAdminRoute>
                 <AdminSettings />
