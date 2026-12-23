@@ -65,6 +65,18 @@ async function startServer() {
   const toIso = (value) => value?.toDate ? value.toDate().toISOString() : (value ? new Date(value).toISOString() : null);
   const makeReference = (prefix, bytes = 6) => prefix + '-' + new Date().getFullYear() + '-' + randomBytes(bytes).toString('hex').toUpperCase();
 
+  app.get('/api/admin/users', requireAdmin, async (req, res) => {
+    try {
+      if (req.adminContext.role !== 'Super Admin') return res.status(403).json({ error: 'Only the owner can view administrator accounts.' });
+      const snapshot = await req.adminContext.db.collection('users').limit(300).get();
+      const users = snapshot.docs.map((item) => {
+        const data = item.data();
+        return { id: data.id || item.id, email: data.email || '', name: data.name || data.full_name || 'Admin User', role: data.role || 'Admin' };
+      });
+      return res.json({ users });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load administrator accounts.' }); }
+  });
+
   app.get('/api/admin/customers', requireAdmin, async (req, res) => {
     try {
       const db = req.adminContext.db;
