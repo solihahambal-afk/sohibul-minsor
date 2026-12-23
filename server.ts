@@ -216,7 +216,7 @@ async function startServer() {
       const name = String(req.body.name || '').trim();
       const phone = String(req.body.phone || '').trim();
       const email = String(req.body.email || '').trim().toLowerCase();
-      const validEmail = !email || (email.length <= 160 && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email));
+      const validEmail = !email || (email.length <= 160 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email));
       if (name.length < 2 || name.length > 120 || phone.length < 6 || phone.length > 30 || !validEmail) {
         return res.status(400).json({ error: 'Enter a valid customer name, phone number and email address.' });
       }
@@ -454,7 +454,7 @@ async function startServer() {
       if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
       const customer = await db.collection('customers').doc(data.customerId).get();
       const nameParts = String(customer.data()?.name || 'Customer').split(/\s+/);
-      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : nameParts[0];
+      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : (nameParts[0].charAt(0) || 'C') + '.';
       const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).get();
       const history = historySnapshot.docs
         .sort((a, b) => (a.data().createdAt?.toMillis?.() || 0) - (b.data().createdAt?.toMillis?.() || 0))
@@ -504,7 +504,7 @@ async function startServer() {
 
       const customer = await db.collection('customers').doc(data.customerId).get();
       const nameParts = String(customer.data()?.name || 'Customer').trim().split(/\s+/);
-      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : nameParts[0];
+      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : (nameParts[0].charAt(0) || 'C') + '.';
       const reviewRef = db.collection('customer_reviews').doc(application.id);
       await reviewRef.create({
         applicationId: application.id, customerId: data.customerId,
