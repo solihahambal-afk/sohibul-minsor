@@ -40,3 +40,11 @@ The PIN is stored as a salted scrypt hash. The public tracking endpoint does not
 - Run `npm run lint` and `npm run build`.
 - Test customer creation, application creation, tracking with correct and incorrect PINs, status updates, and existing public forms.
 - Confirm that customer collections cannot be read directly with the Firebase client SDK.
+
+## Customer reviews
+
+After an application status is set to `Successful`, the customer can submit one 1–5 star rating and a testimonial from the verified tracking page. The review is stored privately in `customer_reviews` with status `Pending`.
+
+Administrators review submissions at `/admin/customer-reviews`. Approving a review publishes a masked customer name, service label, rating, and testimonial into the existing public `testimonials` collection. Rejected reviews are not published. A customer cannot submit another review for the same application.
+
+The `customer_reviews` collection is blocked from direct browser access by Firestore rules. All submission and moderation actions go through server endpoints.
