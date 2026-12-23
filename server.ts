@@ -2,6 +2,10 @@ import express from 'express';
 import path from 'path';
 import cors from 'cors';
 import { createServer as createViteServer } from 'vite';
+import { cert, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
+import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
+import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 
 async function startServer() {
   const app = express();
