@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { apiClient } from '../../lib/apiClient';
 import { Toaster, toast } from 'react-hot-toast';
 import { UserCircle, Shield, ShieldAlert, Trash2 } from 'lucide-react';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
@@ -13,9 +12,8 @@ export default function AdminUsers() {
   const fetchUsers = async () => {
     setIsLoading(true);
     try {
-      const { data, error } = await apiClient.from('users').select('*');
-      if (error) throw error;
-      setUsers(data || []);
+      const result = await adminRequest<{ users: any[] }>('/api/admin/users');
+      setUsers(result.users || []);
     } catch (error) {
       console.error('Error fetching users:', error);
       toast.error('Failed to load users');
