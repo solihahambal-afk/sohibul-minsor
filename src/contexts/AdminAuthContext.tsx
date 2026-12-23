@@ -31,6 +31,19 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
         }
         profile = { ...profile, status: 'active', invitationStatus: 'accepted' };
       }
+      // Establish the server-verified administrator session. This also provisions
+      // the UID-keyed admin_access record used by Firestore Security Rules.
+      if (!error && profile && ['Admin', 'Super Admin'].includes(profile.role) && profile.status !== 'suspended' && profile.invitationStatus !== 'pending') {
+        const token = await firebaseUser.getIdToken();
+        const sessionResponse = await fetch('/api/admin/session', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!sessionResponse.ok) {
+          await signOut(auth);
+          setUser(null);
+          return;
+        }
+      }
       // A Firebase account alone must never grant admin access. The owner provisions profiles.
       const role = profile?.role; // Missing roles are denied; never infer administrator access.
       if(error||!profile||profile.status==='suspended'||profile.invitationStatus==='pending'||!['Admin','Super Admin'].includes(role)){
