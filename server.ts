@@ -366,8 +366,9 @@ async function startServer() {
       try {
         await subscriberRef.create({
           email,
+          name: '',
           status: 'Active',
-          createdAt: FieldValue.serverTimestamp(),
+          created_at: new Date().toISOString(),
         });
       } catch (writeError) {
         // A deterministic document ID makes repeated subscriptions idempotent.
