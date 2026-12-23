@@ -15,11 +15,22 @@ Create the key from Firebase Console → Project settings → Service accounts. 
 
 The server identity needs permission to verify Firebase Authentication ID tokens and read/write the named Firestore database.
 
-## Firestore rules
+## Firestore rules and admin access provisioning
 
-Publish the updated `firestore.rules` to the named Firestore database used by this app. The new `customers`, `service_applications`, and `service_history` collections are intentionally inaccessible to browser clients; the server uses Firebase Admin SDK for those operations.
+The updated `firestore.rules` uses a default-deny policy. Public visitors can read only published news, active services, open Hajj/Umrah packages, open scholarships, and published testimonials. Public contact messages can be submitted with validated fields, but only verified administrators can read or manage them. Newsletter subscriptions are created through a rate-limited server endpoint; the browser cannot read the subscriber list. Gallery and settings records are administrator-only.
 
-Public website collections are listed explicitly. The final catch-all rule preserves authenticated access for other existing application collections, but excludes user profiles and all private customer-operation collections. This is a compatibility measure for the existing admin application, not a public-read grant. Review that fallback rule before production if the app no longer needs broad signed-in access. Test the public contact form, newsletter subscription, website content pages, and admin portal after publishing rules.
+All content writes require a server-provisioned `admin_access/{uid}` record with an active status and a valid Admin or Super Admin role. Browser clients cannot read or write this collection. The trusted `requireAdmin` middleware mirrors the role from the existing `users` profile into this UID-keyed record after verifying the Firebase ID token. The `/api/admin/session` endpoint performs this provisioning when an administrator signs in. Existing role values are not changed.
+
+**Do not publish the restrictive rules before the matching server and frontend changes are deployed and verified.** Otherwise, existing administrators who do not yet have an `admin_access/{uid}` record will lose access to Firestore-backed dashboard features. The safe rollout sequence is:
+
+1. Configure the server-side Firebase Admin environment variables.
+2. Deploy the application/server update to a non-production preview first.
+3. Sign in with each existing authorised administrator account and confirm `GET /api/admin/session` succeeds and creates its UID-keyed access record.
+4. Test public content reads, admin content management, contact submissions, newsletter subscriptions, customer tracking, and review moderation.
+5. Only after those checks, publish the new `firestore.rules` to the exact named Firestore database used by the app.
+6. Re-test all public and admin workflows after rules publication.
+
+The rules explicitly deny browser access to `admin_access`, `admin_audit_logs`, `customers`, `service_applications`, `service_history`, and `customer_reviews`. New Firestore collections are denied by default until an explicit rule is added. Do not reintroduce a broad signed-in catch-all rule.
 
 ## Customer tracking workflow
 
