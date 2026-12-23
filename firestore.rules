@@ -35,6 +35,10 @@ service cloud.firestore {
       allow read, update, delete: if signedIn();
     }
 
+    // Security audit records are server-only. Firebase Admin SDK writes them;
+    // browser clients must never read, create, update, or delete them.
+    match /admin_audit_logs/{id} { allow read, write: if false; }
+
     // Sensitive customer records are accessed only through the authenticated
     // server API using Firebase Admin SDK, never directly from browser clients.
     match /customers/{id} { allow read, write: if false; }
@@ -46,7 +50,7 @@ service cloud.firestore {
     // while keeping user profiles and private customer data server-only.
     match /{collection}/{document=**} {
       allow read, write: if signedIn()
-        && !(collection in ['users', 'customers', 'service_applications', 'service_history', 'customer_reviews']);
+        && !(collection in ['users', 'customers', 'service_applications', 'service_history', 'customer_reviews', 'admin_audit_logs']);
     }
   }
 }
