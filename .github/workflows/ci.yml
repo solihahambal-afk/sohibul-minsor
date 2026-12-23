@@ -26,3 +26,7 @@ jobs:
         run: npm run lint
       - name: Build application and server bundle
         run: npm run build
+      - name: Install Firestore rules test tools
+        run: npm install --no-save --package-lock=false @firebase/rules-unit-testing@5.0.0 firebase-tools@14.22.0
+      - name: Test Firestore security rules in the emulator
+        run: npx firebase emulators:exec --only firestore --project demo-sohibul-minsor "node --test tests/firestore.rules.test.mjs"
