@@ -48,3 +48,17 @@ After an application status is set to `Successful`, the customer can submit one 
 Administrators review submissions at `/admin/customer-reviews`. Approving a review publishes a masked customer name, service label, rating, and testimonial into the existing public `testimonials` collection. Rejected reviews are not published. A customer cannot submit another review for the same application.
 
 The `customer_reviews` collection is blocked from direct browser access by Firestore rules. All submission and moderation actions go through server endpoints.
+
+
+## Administrator role policy (security migration)
+
+This project uses exactly two roles: `Super Admin` and `Admin`.
+
+- Every administrator profile must contain an explicit `role` field. A missing role is not treated as Admin.
+- Only a verified Super Admin may access the administrator-user management API or change another account's role.
+- Before deploying the strict role check, identify the two existing Firebase Authentication accounts and set their corresponding `users` profile documents to `role: "Super Admin"` using a trusted administrative process (Firebase Admin SDK or Firebase Console with the correct profile document). Do not create role records from the browser.
+- Set all other authorised existing accounts to `role: "Admin"`.
+- New invited accounts must be provisioned by a trusted server-side invitation workflow with `role: "Admin"`; never allow a client to choose its own role.
+- Keep the two existing Super Admin accounts active and verify that both can sign in before publishing changes.
+
+**Important:** The code change intentionally removes the implicit Admin fallback. Any profile with a missing or invalid role will be denied access until its role is explicitly provisioned. This branch does not automatically promote accounts because the two Firebase UIDs/profile records have not yet been identified.
