@@ -50,15 +50,18 @@ Administrators review submissions at `/admin/customer-reviews`. Approving a revi
 The `customer_reviews` collection is blocked from direct browser access by Firestore rules. All submission and moderation actions go through server endpoints.
 
 
-## Administrator role policy (security migration)
+## Administrator role policy and invitations
 
 This project uses exactly two roles: `Super Admin` and `Admin`.
 
-- Every administrator profile must contain an explicit `role` field. A missing role is not treated as Admin.
-- Only a verified Super Admin may access the administrator-user management API or change another account's role.
-- Before deploying the strict role check, identify the two existing Firebase Authentication accounts and set their corresponding `users` profile documents to `role: "Super Admin"` using a trusted administrative process (Firebase Admin SDK or Firebase Console with the correct profile document). Do not create role records from the browser.
-- Set all other authorised existing accounts to `role: "Admin"`.
-- New invited accounts must be provisioned by a trusted server-side invitation workflow with `role: "Admin"`; never allow a client to choose its own role.
-- Keep the two existing Super Admin accounts active and verify that both can sign in before publishing changes.
+- Existing Firebase accounts keep their current roles. This upgrade does not automatically promote, demote, or otherwise rewrite their roles.
+- Every administrator profile must contain an explicit valid `role` field. A missing or invalid role is denied access; it is never silently treated as Admin.
+- Only a verified Super Admin can view administrator accounts, invite a new administrator, or change another account's role.
+- New invitations are created server-side and are always assigned `role: "Admin"`. The browser cannot choose a role, and the invitation endpoint cannot create a Super Admin.
+- Admin users cannot invite accounts or change roles.
+- Invitation creation generates a Firebase password-reset/setup link for the Super Admin to copy and share privately. It does not send an email. Do not tell invitees that an email was sent.
+- Set `ADMIN_INVITE_CONTINUE_URL` to the approved post-reset destination if the default `https://sohibulminsorclassic.com/admin/login` is not the correct deployed login URL. Ensure the domain is authorised in Firebase Authentication.
+- The invited account is created with a random, undisclosed temporary password. The recipient must use the setup link to choose their own password.
+- Role changes and invitations are recorded in the server-only `admin_audit_logs` collection.
 
-**Important:** The code change intentionally removes the implicit Admin fallback. Any profile with a missing or invalid role will be denied access until its role is explicitly provisioned. This branch does not automatically promote accounts because the two Firebase UIDs/profile records have not yet been identified.
+**Important:** Existing roles are preserved as requested. Before deployment, verify that the existing authorised accounts already have the correct explicit role values. Do not bulk-update roles as part of this feature. Any profile with a missing or invalid role remains denied until an authorised administrator provisions it through a trusted process.
