@@ -5,7 +5,7 @@ service cloud.firestore {
 
     // Admin profiles are provisioned by the trusted server only.
     match /users/{userId} {
-      allow read: if signedIn();
+      allow read: if signedIn() && resource.data.id == request.auth.uid;
       allow create, delete: if false;
       allow update: if signedIn()
         && resource.data.id == request.auth.uid
