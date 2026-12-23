@@ -453,8 +453,7 @@ async function startServer() {
       const expected = Buffer.from(data.trackingPinHash, 'hex');
       if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
       const customer = await db.collection('customers').doc(data.customerId).get();
-      const nameParts = String(customer.data()?.name || 'Customer').split(/\s+/);
-      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : (nameParts[0].charAt(0) || 'C') + '.';
+      const displayName = String(customer.data()?.name || 'Customer').trim();
       const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).get();
       const history = historySnapshot.docs
         .sort((a, b) => (a.data().createdAt?.toMillis?.() || 0) - (b.data().createdAt?.toMillis?.() || 0))
@@ -503,8 +502,7 @@ async function startServer() {
       if (data.status !== 'Successful') return res.status(403).json({ error: 'You can submit a testimonial after your service has been marked Successful.' });
 
       const customer = await db.collection('customers').doc(data.customerId).get();
-      const nameParts = String(customer.data()?.name || 'Customer').trim().split(/\s+/);
-      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : (nameParts[0].charAt(0) || 'C') + '.';
+      const displayName = String(customer.data()?.name || 'Customer').trim();
       const reviewRef = db.collection('customer_reviews').doc(application.id);
       await reviewRef.create({
         applicationId: application.id, customerId: data.customerId,
