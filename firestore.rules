@@ -42,7 +42,11 @@ service cloud.firestore {
     match /service_history/{id} { allow read, write: if false; }
     match /customer_reviews/{id} { allow read, write: if false; }
 
-    // Default-deny for every collection not explicitly listed above.
-    match /{document=**} { allow read, write: if false; }
+    // Preserve authenticated access for other existing application collections,
+    // while keeping user profiles and private customer data server-only.
+    match /{collection}/{document=**} {
+      allow read, write: if signedIn()
+        && !(collection in ['users', 'customers', 'service_applications', 'service_history', 'customer_reviews']);
+    }
   }
 }
