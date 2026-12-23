@@ -70,7 +70,7 @@ async function startServer() {
   // authenticating with the password they set through the private reset link.
   app.post('/api/admin/invitations/activate', async (req, res) => {
     try {
-      const token = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
       if (!token) return res.status(401).json({ error: 'Please sign in to activate your invitation.' });
       const services = getAdminServices();
       const decoded = await services.auth.verifyIdToken(token);
