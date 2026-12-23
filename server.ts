@@ -49,7 +49,7 @@ async function startServer() {
       const decoded = await services.auth.verifyIdToken(token);
       const profiles = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
       const profile = profiles.docs[0]?.data();
-      const role = profile?.role || 'Admin';
+      const role = profile?.role; // Missing roles are denied; never infer administrator access.
       if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended') {
         return res.status(403).json({ error: 'Your account is not authorised to manage customer records.' });
       }
@@ -72,7 +72,7 @@ async function startServer() {
       const snapshot = await req.adminContext.db.collection('users').limit(300).get();
       const users = snapshot.docs.map((item) => {
         const data = item.data();
-        return { id: data.id || item.id, email: data.email || '', name: data.name || data.full_name || 'Admin User', role: data.role || 'Admin' };
+        return { id: data.id || item.id, email: data.email || '', name: data.name || data.full_name || 'Admin User', role: data.role || 'Unassigned' };
       });
       return res.json({ users });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load administrator accounts.' }); }
