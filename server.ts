@@ -194,13 +194,108 @@ async function startServer() {
       const history = historySnapshot.docs
         .sort((a, b) => (a.data().createdAt?.toMillis?.() || 0) - (b.data().createdAt?.toMillis?.() || 0))
         .map((item) => ({ status: item.data().status, note: item.data().customerVisibleNote || '', createdAt: toIso(item.data().createdAt) }));
-      return res.json({ trackingRef: data.trackingRef, customerName: displayName, serviceName: data.serviceName, status: data.status, customerVisibleNote: data.customerVisibleNote || '', history });
+      const existingReview = await db.collection('customer_reviews').doc(application.id).get();
+      return res.json({
+        trackingRef: data.trackingRef, customerName: displayName, serviceName: data.serviceName,
+        status: data.status, customerVisibleNote: data.customerVisibleNote || '', history,
+        reviewSubmitted: existingReview.exists,
+        canReview: data.status === 'Successful' && !existingReview.exists,
+      });
     } catch (error) {
       console.error('Public tracking failed:', error);
       return res.status(503).json({ error: 'Tracking is temporarily unavailable. Please contact our office.' });
     }
   });
 
+
+
+  const reviewAttempts = new Map();
+  app.post('/api/public/review', async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const attempt = reviewAttempts.get(ip);
+      if (attempt && attempt.resetAt > now && attempt.count >= 6) return res.status(429).json({ error: 'Too many review attempts. Please wait and try again.' });
+      if (!attempt || attempt.resetAt <= now) reviewAttempts.set(ip, { count: 1, resetAt: now + 60 * 60 * 1000 });
+      else reviewAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
+
+      const reference = String(req.body.reference || '').trim().toUpperCase();
+      const pin = String(req.body.pin || '').trim();
+      const rating = Number(req.body.rating);
+      const testimonial = String(req.body.testimonial || '').trim();
+      if (!reference || !/^\d{8}$/.test(pin)) return res.status(400).json({ error: 'Enter your tracking reference and 8-digit PIN.' });
+      if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'Choose a rating from 1 to 5 stars.' });
+      if (testimonial.length < 10 || testimonial.length > 1500) return res.status(400).json({ error: 'Your review must be between 10 and 1,500 characters.' });
+
+      const db = getAdminServices().db;
+      const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
+      const application = matches.docs[0];
+      if (!application) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      const data = application.data();
+      const supplied = scryptSync(pin, data.trackingPinSalt, 64);
+      const expected = Buffer.from(data.trackingPinHash, 'hex');
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      if (data.status !== 'Successful') return res.status(403).json({ error: 'You can submit a testimonial after your service has been marked Successful.' });
+
+      const customer = await db.collection('customers').doc(data.customerId).get();
+      const nameParts = String(customer.data()?.name || 'Customer').trim().split(/\s+/);
+      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : nameParts[0];
+      const reviewRef = db.collection('customer_reviews').doc(application.id);
+      await reviewRef.create({
+        applicationId: application.id, customerId: data.customerId,
+        trackingRef: data.trackingRef, author: displayName, serviceName: data.serviceName,
+        rating, testimonial, status: 'Pending',
+        submittedAt: FieldValue.serverTimestamp(),
+      });
+      return res.status(201).json({ success: true, message: 'Thank you. Your review has been submitted for approval.' });
+    } catch (error) {
+      if (error?.code === 6 || error?.code === 'already-exists') return res.status(409).json({ error: 'A review has already been submitted for this service.' });
+      console.error('Customer review submission failed:', error);
+      return res.status(503).json({ error: 'Review submission is temporarily unavailable. Please try again later.' });
+    }
+  });
+
+  app.get('/api/admin/customer-reviews', requireAdmin, async (req, res) => {
+    try {
+      const snapshot = await req.adminContext.db.collection('customer_reviews').limit(500).get();
+      const reviews = snapshot.docs.map((doc) => ({
+        id: doc.id, ...doc.data(), submittedAt: toIso(doc.data().submittedAt),
+        moderatedAt: toIso(doc.data().moderatedAt),
+      })).sort((a, b) => new Date(b.submittedAt || 0).getTime() - new Date(a.submittedAt || 0).getTime());
+      return res.json({ reviews });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load customer reviews.' }); }
+  });
+
+  app.patch('/api/admin/customer-reviews/:id', requireAdmin, async (req, res) => {
+    try {
+      const status = String(req.body.status || '');
+      if (!['Approved', 'Rejected'].includes(status)) return res.status(400).json({ error: 'Choose Approved or Rejected.' });
+      const db = req.adminContext.db;
+      const reviewRef = db.collection('customer_reviews').doc(req.params.id);
+      const reviewSnapshot = await reviewRef.get();
+      if (!reviewSnapshot.exists) return res.status(404).json({ error: 'Customer review not found.' });
+      const review = reviewSnapshot.data();
+      await reviewRef.update({ status, moderatedAt: FieldValue.serverTimestamp(), moderatedBy: req.adminContext.uid });
+      const existingPublic = await db.collection('testimonials').where('sourceReviewId', '==', reviewRef.id).limit(1).get();
+      if (status === 'Approved') {
+        const publicData = {
+          author: review.author || 'Verified customer',
+          role: review.serviceName || 'Customer',
+          content: review.testimonial,
+          rating: String(review.rating || 5),
+          avatarUrl: null,
+          isPublished: true,
+          sourceReviewId: reviewRef.id,
+          createdAt: FieldValue.serverTimestamp(),
+        };
+        if (existingPublic.empty) await db.collection('testimonials').add(publicData);
+        else await existingPublic.docs[0].ref.update({ ...publicData, createdAt: existingPublic.docs[0].data().createdAt || FieldValue.serverTimestamp() });
+      } else if (!existingPublic.empty) {
+        await existingPublic.docs[0].ref.update({ isPublished: false });
+      }
+      return res.json({ success: true, status });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not moderate this customer review.' }); }
+  });
 
   // Template generator for emails
 const generateEmailTemplate = (title, contentHtml) => {
