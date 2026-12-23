@@ -97,16 +97,16 @@ export default function AdminUsers() {
                       : 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
                   }`}>
                     {u.role === 'Super Admin' ? <ShieldAlert className="w-3 h-3 mr-1" /> : <Shield className="w-3 h-3 mr-1" />}
-                    {u.role || 'Admin'}
+                    {u.role || 'Unassigned'}
                   </span>
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                   <button
                     onClick={() => handleRoleChange(u.id, u.role)}
-                    disabled={u.id === user?.id}
+                    disabled={u.id === user?.id || user?.role !== 'Super Admin'}
                     className="text-gold-600 hover:text-gold-700 dark:text-gold-500 dark:hover:text-gold-400 font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Toggle Role
+                    Change Role
                   </button>
                 </td>
               </tr>
