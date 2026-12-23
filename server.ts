@@ -181,11 +181,40 @@ async function startServer() {
       if (req.params.uid === ctx.uid) return res.status(400).json({ error: 'You cannot change your own role.' });
       const role = req.body.role;
       if (!['Admin', 'Super Admin'].includes(role)) return res.status(400).json({ error: 'Invalid role.' });
-      const users = await ctx.db.collection('users').where('id', '==', req.params.uid).limit(1).get();
-      if (users.empty) return res.status(404).json({ error: 'User not found.' });
-      await users.docs[0].ref.update({ role });
+      const usersQuery = ctx.db.collection('users').where('id', '==', req.params.uid).limit(1);
+      const auditRef = ctx.db.collection('admin_audit_logs').doc();
+      await ctx.db.runTransaction(async (transaction) => {
+        const users = await transaction.get(usersQuery);
+        if (users.empty) {
+          const missingUser = new Error('USER_NOT_FOUND');
+          throw missingUser;
+        }
+        const target = users.docs[0];
+        const previousRole = target.data().role;
+        if (previousRole === 'Super Admin' && role === 'Admin') {
+          const superAdmins = await transaction.get(ctx.db.collection('users').where('role', '==', 'Super Admin'));
+          if (superAdmins.size <= 1) {
+            const lastSuperAdmin = new Error('LAST_SUPER_ADMIN');
+            throw lastSuperAdmin;
+          }
+        }
+        transaction.update(target.ref, { role, roleUpdatedAt: FieldValue.serverTimestamp(), roleUpdatedBy: ctx.uid });
+        transaction.set(auditRef, {
+          action: 'administrator_role_changed',
+          actorUid: ctx.uid,
+          targetUid: req.params.uid,
+          previousRole: previousRole || null,
+          newRole: role,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      });
       return res.json({ success: true, role });
-    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not update the user role.' }); }
+    } catch (error) {
+      if (error?.message === 'USER_NOT_FOUND') return res.status(404).json({ error: 'User not found.' });
+      if (error?.message === 'LAST_SUPER_ADMIN') return res.status(409).json({ error: 'At least one Super Admin must remain active.' });
+      console.error(error);
+      return res.status(500).json({ error: 'Could not update the user role.' });
+    }
   });
 
   const trackingAttempts = new Map();
