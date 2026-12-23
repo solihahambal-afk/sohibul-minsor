@@ -17,7 +17,7 @@ The server identity needs permission to verify Firebase Authentication ID tokens
 
 ## Firestore rules and admin access provisioning
 
-The updated `firestore.rules` uses a default-deny policy. Public visitors can read only published news, active services, open Hajj/Umrah packages, open scholarships, and published testimonials. Public contact messages can be submitted with validated fields, but only verified administrators can read or manage them. Newsletter subscriptions are created through a rate-limited server endpoint; the browser cannot read the subscriber list. Gallery and settings records are administrator-only.
+The updated `firestore.rules` uses a default-deny policy. Public visitors can read only published news, active services, open Hajj/Umrah packages, open scholarships, and published testimonials. Public contact messages are submitted through a validated, rate-limited server endpoint; only verified administrators can read or manage them. Newsletter subscriptions are also created through a rate-limited server endpoint, so the browser never reads the subscriber list. Gallery and settings records are administrator-only.
 
 All content writes require a server-provisioned `admin_access/{uid}` record with an active status and a valid Admin or Super Admin role. Browser clients cannot read or write this collection. The trusted `requireAdmin` middleware mirrors the role from the existing `users` profile into this UID-keyed record after verifying the Firebase ID token. The `/api/admin/session` endpoint performs this provisioning when an administrator signs in. Existing role values are not changed.
 
@@ -30,7 +30,9 @@ All content writes require a server-provisioned `admin_access/{uid}` record with
 5. Only after those checks, publish the new `firestore.rules` to the exact named Firestore database used by the app.
 6. Re-test all public and admin workflows after rules publication.
 
-The rules explicitly deny browser access to `admin_access`, `admin_audit_logs`, `customers`, `service_applications`, `service_history`, and `customer_reviews`. New Firestore collections are denied by default until an explicit rule is added. Do not reintroduce a broad signed-in catch-all rule.
+The rules explicitly deny browser access to `admin_access`, `admin_audit_logs`, `customers`, `service_applications`, `service_history`, and `customer_reviews`. Browser writes to `messages` and `subscribers` are denied; the public forms use the server endpoints instead. New Firestore collections are denied by default until an explicit rule is added. Do not reintroduce a broad signed-in catch-all rule.
+
+The current public endpoint rate limits are held in server-process memory. If the app is later deployed across multiple server instances, move these limits to a shared store or edge rate limiter before increasing public traffic.
 
 ## Customer tracking workflow
 
