@@ -36,6 +36,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
     { name: 'Scholarships', icon: GraduationCap, path: '/admin/scholarships' },
     { name: 'Testimonials', icon: MessageSquare, path: '/admin/testimonials' },
     { name: 'Customers & Tracking', icon: Users, path: '/admin/customers' },
+    { name: 'Customer Reviews', icon: MessageSquare, path: '/admin/customer-reviews' },
   ];
 
   if (user?.role === 'Super Admin') {
