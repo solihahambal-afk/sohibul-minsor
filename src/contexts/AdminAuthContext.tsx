@@ -1,115 +1,59 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { auth } from '../lib/firebase';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { apiClient } from '../lib/apiClient';
 
 type Role = 'Super Admin' | 'Admin';
+export interface AdminUser { id:string; email:string; name:string; role:Role; lastLogin:string; avatarUrl?:string; phone?:string; }
+interface AdminAuthContextType { user:AdminUser|null; isLoading:boolean; logout:()=>Promise<void>; checkAuth:()=>Promise<void>; }
+const AdminAuthContext = createContext<AdminAuthContextType|undefined>(undefined);
 
-export interface AdminUser {
-  id: string;
-  email: string;
-  name: string;
-  role: Role;
-  lastLogin: string;
-  avatarUrl?: string;
-  phone?: string;
-}
+export function AdminAuthProvider({children}:{children:React.ReactNode}) {
+  const [user,setUser]=useState<AdminUser|null>(null);
+  const [isLoading,setIsLoading]=useState(true);
 
-interface AdminAuthContextType {
-  user: AdminUser | null;
-  isLoading: boolean;
-  logout: () => Promise<void>;
-  checkAuth: () => Promise<void>;
-}
-
-const AdminAuthContext = createContext<AdminAuthContextType | undefined>(undefined);
-
-export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<AdminUser | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const fetchProfile = async (firebaseUser: User) => {
+  const fetchProfile=useCallback(async(firebaseUser:User)=>{
     try {
-      const { data: profile, error } = await apiClient.from('users').select('*').eq('id', firebaseUser.uid).single();
-      
-      if (!error && profile) {
-        const adminUser: AdminUser = {
-          id: firebaseUser.uid,
-          email: firebaseUser.email || '',
-          name: profile.name || profile.full_name || firebaseUser.email?.split('@')[0] || 'Admin User',
-          role: profile.role || 'Admin',
-          lastLogin: firebaseUser.metadata.lastSignInTime || new Date().toISOString(),
-          avatarUrl: profile.avatarUrl || profile.avatar_url || '',
-          phone: profile.phone || '',
-        };
-        setUser(adminUser);
-      } else {
-        // If profile doesn't exist, create it
-        const newUser = {
-          email: firebaseUser.email || '',
-          role: 'Admin',
-        };
-        await apiClient.from('users').insert({ id: firebaseUser.uid, ...newUser });
-        
-        setUser({
-          id: firebaseUser.uid,
-          email: firebaseUser.email || '',
-          name: firebaseUser.email?.split('@')[0] || 'Admin User',
-          role: 'Admin',
-          lastLogin: firebaseUser.metadata.lastSignInTime || new Date().toISOString(),
-          avatarUrl: `/new_logo.png`,
-        });
+      const {data:profile,error}=await apiClient.from('users').select('*').eq('id',firebaseUser.uid).single();
+      // A Firebase account alone must never grant admin access. The owner provisions profiles.
+      if(error||!profile||profile.status==='suspended'||!['Admin','Super Admin'].includes(profile.role)){
+        await signOut(auth); setUser(null); return;
       }
-    } catch (error) {
-      console.warn('Could not fetch profile, defaulting to Admin role.', error);
-      const adminUser: AdminUser = {
-        id: firebaseUser.uid,
-        email: firebaseUser.email || '',
-        name: firebaseUser.email?.split('@')[0] || 'Admin User',
-        role: 'Admin',
-        lastLogin: firebaseUser.metadata.lastSignInTime || new Date().toISOString(),
-        avatarUrl: `/new_logo.png`,
-      };
-      setUser(adminUser);
-    }
-  };
-
-  const checkAuth = async () => {
-    return new Promise<void>((resolve) => {
-      const unsubscribe = onAuthStateChanged(auth, async (user) => {
-        if (user) {
-          await fetchProfile(user);
-        } else {
-          setUser(null);
-        }
-        setIsLoading(false);
-        resolve();
+      setUser({
+        id:firebaseUser.uid,email:firebaseUser.email||profile.email||'',
+        name:profile.name||profile.full_name||firebaseUser.email?.split('@')[0]||'Admin User',
+        role:profile.role,lastLogin:firebaseUser.metadata.lastSignInTime||new Date().toISOString(),
+        avatarUrl:profile.avatarUrl||profile.avatar_url||'',phone:profile.phone||'',
       });
-      // We don't unsubscribe immediately as we want to keep listening to auth changes
+    } catch(error) {
+      console.error('Could not verify administrator profile:',error);
+      await signOut(auth); setUser(null);
+    }
+  },[]);
+
+  const checkAuth=useCallback(async()=>{
+    if(auth.currentUser) await fetchProfile(auth.currentUser); else setUser(null);
+  },[fetchProfile]);
+
+  useEffect(()=>{
+    const unsubscribe=onAuthStateChanged(auth,async(firebaseUser)=>{
+      setIsLoading(true);
+      if(firebaseUser) await fetchProfile(firebaseUser); else setUser(null);
+      setIsLoading(false);
     });
+    return unsubscribe;
+  },[fetchProfile]);
+
+  const logout=async()=>{
+    await signOut(auth); setUser(null);
+    localStorage.removeItem('adminTheme'); sessionStorage.clear(); window.location.href='/';
   };
 
-  useEffect(() => {
-    checkAuth();
-  }, []);
-
-  const logout = async () => {
-    await signOut(auth);
-    setUser(null);
-    localStorage.clear(); sessionStorage.clear(); window.location.href = '/';
-  };
-
-  return (
-    <AdminAuthContext.Provider value={{ user, isLoading, logout, checkAuth }}>
-      {children}
-    </AdminAuthContext.Provider>
-  );
+  return <AdminAuthContext.Provider value={{user,isLoading,logout,checkAuth}}>{children}</AdminAuthContext.Provider>;
 }
 
-export function useAdminAuth() {
-  const context = useContext(AdminAuthContext);
-  if (context === undefined) {
-    throw new Error('useAdminAuth must be used within an AdminAuthProvider');
-  }
+export function useAdminAuth(){
+  const context=useContext(AdminAuthContext);
+  if(context===undefined) throw new Error('useAdminAuth must be used within an AdminAuthProvider');
   return context;
 }
