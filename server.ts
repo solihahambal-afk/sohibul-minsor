@@ -310,7 +310,12 @@ async function startServer() {
           throw missingUser;
         }
         const target = users.docs[0];
-        const previousRole = target.data().role;
+        const targetProfile = target.data();
+        const previousRole = targetProfile.role;
+        if (targetProfile.invitationStatus === 'pending' && role === 'Super Admin') {
+          const pendingInvitation = new Error('PENDING_INVITATION_ROLE_LOCKED');
+          throw pendingInvitation;
+        }
         if (previousRole === 'Super Admin' && role === 'Admin') {
           const superAdmins = await transaction.get(ctx.db.collection('users').where('role', '==', 'Super Admin'));
           if (superAdmins.size <= 1) {
@@ -322,7 +327,7 @@ async function startServer() {
         transaction.set(ctx.db.collection('admin_access').doc(req.params.uid), {
           uid: req.params.uid,
           role,
-          status: 'active',
+          status: targetProfile.status === 'suspended' || targetProfile.invitationStatus === 'pending' ? 'inactive' : 'active',
           syncedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
         transaction.set(auditRef, {
@@ -338,6 +343,7 @@ async function startServer() {
     } catch (error) {
       if (error?.message === 'USER_NOT_FOUND') return res.status(404).json({ error: 'User not found.' });
       if (error?.message === 'LAST_SUPER_ADMIN') return res.status(409).json({ error: 'At least one Super Admin must remain active.' });
+      if (error?.message === 'PENDING_INVITATION_ROLE_LOCKED') return res.status(409).json({ error: 'A pending invitation must be accepted as Admin before any role change.' });
       console.error(error);
       return res.status(500).json({ error: 'Could not update the user role.' });
     }
