@@ -91,12 +91,26 @@ async function startServer() {
       const name = String(req.body.name || '').trim();
       const phone = String(req.body.phone || '').trim();
       const email = String(req.body.email || '').trim().toLowerCase();
-      if (name.length < 2 || phone.length < 6 || email.length > 160) return res.status(400).json({ error: 'Enter a valid customer name and phone number.' });
+      const validEmail = !email || (email.length <= 160 && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email));
+      if (name.length < 2 || name.length > 120 || phone.length < 6 || phone.length > 30 || !validEmail) {
+        return res.status(400).json({ error: 'Enter a valid customer name, phone number and email address.' });
+      }
       const ctx = req.adminContext;
-      const ref = ctx.db.collection('customers').doc();
-      const customerCode = makeReference('SMC-C', 4);
-      await ref.set({ customerCode, name, phone, email: email || null, createdAt: FieldValue.serverTimestamp(), createdBy: ctx.uid, createdByName: ctx.name });
-      return res.status(201).json({ id: ref.id, customerCode });
+      const customerCollection = ctx.db.collection('customers');
+      const customerRef = customerCollection.doc();
+      let customerCode = '';
+      // Use a 64-bit random suffix and check for an existing code before saving.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const candidate = makeReference('SMC-C', 8);
+        const duplicate = await customerCollection.where('customerCode', '==', candidate).limit(1).get();
+        if (duplicate.empty) {
+          customerCode = candidate;
+          break;
+        }
+      }
+      if (!customerCode) return res.status(503).json({ error: 'Could not generate a unique customer ID. Please try again.' });
+      await customerRef.set({ customerCode, name, phone, email: email || null, createdAt: FieldValue.serverTimestamp(), createdBy: ctx.uid, createdByName: ctx.name });
+      return res.status(201).json({ id: customerRef.id, customerCode });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not save the customer record.' }); }
   });
 
@@ -282,9 +296,13 @@ async function startServer() {
       const reviewSnapshot = await reviewRef.get();
       if (!reviewSnapshot.exists) return res.status(404).json({ error: 'Customer review not found.' });
       const review = reviewSnapshot.data();
-      await reviewRef.update({ status, moderatedAt: FieldValue.serverTimestamp(), moderatedBy: req.adminContext.uid });
       const existingPublic = await db.collection('testimonials').where('sourceReviewId', '==', reviewRef.id).limit(1).get();
+      const batch = db.batch();
+      batch.update(reviewRef, { status, moderatedAt: FieldValue.serverTimestamp(), moderatedBy: req.adminContext.uid });
       if (status === 'Approved') {
+        const publicRef = existingPublic.empty
+          ? db.collection('testimonials').doc()
+          : existingPublic.docs[0].ref;
         const publicData = {
           author: review.author || 'Verified customer',
           role: review.serviceName || 'Customer',
@@ -293,13 +311,16 @@ async function startServer() {
           avatarUrl: null,
           isPublished: true,
           sourceReviewId: reviewRef.id,
-          createdAt: FieldValue.serverTimestamp(),
+          createdAt: existingPublic.empty
+            ? FieldValue.serverTimestamp()
+            : (existingPublic.docs[0].data().createdAt || FieldValue.serverTimestamp()),
         };
-        if (existingPublic.empty) await db.collection('testimonials').add(publicData);
-        else await existingPublic.docs[0].ref.update({ ...publicData, createdAt: existingPublic.docs[0].data().createdAt || FieldValue.serverTimestamp() });
+        batch.set(publicRef, publicData, { merge: true });
       } else if (!existingPublic.empty) {
-        await existingPublic.docs[0].ref.update({ isPublished: false });
+        batch.update(existingPublic.docs[0].ref, { isPublished: false });
       }
+      // Keep the moderation decision and its public-facing effect in one atomic write.
+      await batch.commit();
       return res.json({ success: true, status });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not moderate this customer review.' }); }
   });
