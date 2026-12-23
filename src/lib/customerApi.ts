@@ -23,3 +23,14 @@ export async function trackService(reference: string, pin: string) {
   if (!response.ok) throw new Error(payload.error || 'We could not verify those details.');
   return payload;
 }
+
+export async function submitCustomerReview(reference: string, pin: string, rating: number, testimonial: string) {
+  const response = await fetch('/api/public/review', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reference, pin, rating, testimonial }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || 'Your review could not be submitted.');
+  return payload as { success: boolean; message: string };
+}
