@@ -190,8 +190,10 @@ async function startServer() {
       const customer = await db.collection('customers').doc(data.customerId).get();
       const nameParts = String(customer.data()?.name || 'Customer').split(/\s+/);
       const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : nameParts[0];
-      const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).orderBy('createdAt', 'asc').get();
-      const history = historySnapshot.docs.map((item) => ({ status: item.data().status, note: item.data().customerVisibleNote || '', createdAt: toIso(item.data().createdAt) }));
+      const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).get();
+      const history = historySnapshot.docs
+        .sort((a, b) => (a.data().createdAt?.toMillis?.() || 0) - (b.data().createdAt?.toMillis?.() || 0))
+        .map((item) => ({ status: item.data().status, note: item.data().customerVisibleNote || '', createdAt: toIso(item.data().createdAt) }));
       return res.json({ trackingRef: data.trackingRef, customerName: displayName, serviceName: data.serviceName, status: data.status, customerVisibleNote: data.customerVisibleNote || '', history });
     } catch (error) {
       console.error('Public tracking failed:', error);
