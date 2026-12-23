@@ -136,7 +136,7 @@ export class ApiMockBuilder {
           if (this.filters.eq && this.filters.eq.some(([col]: any) => col === 'id')) {
              const idVal = this.filters.eq.find(([col]: any) => col === 'id')[1];
              const d = await getDoc(doc(colRef, idVal));
-             if (d.exists()) docsToModify = [d];
+             if (d.exists()) {\n               docsToModify = [d];\n             } else {\n               // Support legacy records whose logical id is stored in a field.\n               const snapshot = await getDocs(fsQuery(colRef, where('id', '==', idVal)));\n               docsToModify = snapshot.docs;\n             }
           } else {
              let q: any = colRef;
              if (this.filters.eq) {
