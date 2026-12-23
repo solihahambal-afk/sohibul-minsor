@@ -5,7 +5,16 @@ import { createServer as createViteServer } from 'vite';
 import { cert, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
+
 import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+
+declare global {
+  namespace Express {
+    interface Request {
+      adminContext?: { uid: string; role: string; name: string; db: any };
+    }
+  }
+}
 
 async function startServer() {
   const app = express();
