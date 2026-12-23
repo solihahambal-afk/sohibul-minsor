@@ -19,7 +19,7 @@ The server identity needs permission to verify Firebase Authentication ID tokens
 
 Publish the updated `firestore.rules` to the named Firestore database used by this app. The new `customers`, `service_applications`, and `service_history` collections are intentionally inaccessible to browser clients; the server uses Firebase Admin SDK for those operations.
 
-The rules also remove the old catch-all public-read rule. Existing public website collections are listed explicitly so unknown collections default to denied access. Test the public contact form, newsletter subscription, website content pages, and admin portal after publishing rules.
+Public website collections are listed explicitly. The final catch-all rule preserves authenticated access for other existing application collections, but excludes user profiles and all private customer-operation collections. This is a compatibility measure for the existing admin application, not a public-read grant. Review that fallback rule before production if the app no longer needs broad signed-in access. Test the public contact form, newsletter subscription, website content pages, and admin portal after publishing rules.
 
 ## Customer tracking workflow
 
