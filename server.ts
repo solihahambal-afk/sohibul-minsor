@@ -356,7 +356,7 @@ async function startServer() {
       else subscriptionAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
 
       const email = String(req.body.email || '').trim().toLowerCase();
-      if (email.length > 160 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {
+      if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
         return res.status(400).json({ error: 'Enter a valid email address.' });
       }
       const db = getAdminServices().db;
@@ -368,11 +368,12 @@ async function startServer() {
           status: 'Active',
           createdAt: FieldValue.serverTimestamp(),
         });
-      } catch (writeError) {
-        // A deterministic document ID makes repeated subscriptions idempotent.
+      let alreadySubscribed = false;
+        if (writeError?.code !== 6 && writeError?.code !== 'already-exists') throw writeError;
+        alreadySubscribed = true;
         if (writeError?.code !== 6 && writeError?.code !== 'already-exists') throw writeError;
       }
-      return res.json({ success: true });
+      return res.json({ success: true, alreadySubscribed });
     } catch (error) {
       console.error('Public newsletter subscription failed:', error);
       return res.status(503).json({ error: 'Subscription is temporarily unavailable. Please try again later.' });
