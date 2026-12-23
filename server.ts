@@ -131,8 +131,11 @@ async function startServer() {
       const salt = randomBytes(16).toString('hex');
       const pinHash = scryptSync(trackingPin, salt, 64).toString('hex');
       const note = 'We have received your application.';
-      await ref.set({ trackingRef, customerId, serviceName, status: 'Received', customerVisibleNote: note, trackingPinSalt: salt, trackingPinHash: pinHash, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), createdBy: ctx.uid });
-      await ctx.db.collection('service_history').add({ applicationId: ref.id, status: 'Received', customerVisibleNote: note, internalNote: '', createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
+      const historyRef = ctx.db.collection('service_history').doc();
+      const batch = ctx.db.batch();
+      batch.set(ref, { trackingRef, customerId, serviceName, status: 'Received', customerVisibleNote: note, trackingPinSalt: salt, trackingPinHash: pinHash, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), createdBy: ctx.uid });
+      batch.set(historyRef, { applicationId: ref.id, status: 'Received', customerVisibleNote: note, internalNote: '', createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
+      await batch.commit();
       return res.status(201).json({ id: ref.id, trackingRef, trackingPin });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not create the service application.' }); }
   });
@@ -148,8 +151,11 @@ async function startServer() {
       const current = await ref.get();
       if (!current.exists) return res.status(404).json({ error: 'Application not found.' });
       const previousStatus = current.data().status || 'Received';
-      await ref.update({ status, customerVisibleNote, updatedAt: FieldValue.serverTimestamp(), updatedBy: ctx.uid });
-      await ctx.db.collection('service_history').add({ applicationId: ref.id, previousStatus, status, customerVisibleNote, internalNote, createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
+      const historyRef = ctx.db.collection('service_history').doc();
+      const batch = ctx.db.batch();
+      batch.update(ref, { status, customerVisibleNote, updatedAt: FieldValue.serverTimestamp(), updatedBy: ctx.uid });
+      batch.set(historyRef, { applicationId: ref.id, previousStatus, status, customerVisibleNote, internalNote, createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
+      await batch.commit();
       return res.json({ success: true });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not update the application.' }); }
   });
