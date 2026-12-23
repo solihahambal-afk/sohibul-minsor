@@ -360,6 +360,8 @@ async function startServer() {
         return res.status(400).json({ error: 'Enter a valid email address.' });
       }
       const db = getAdminServices().db;
+      const existing = await db.collection('subscribers').where('email', '==', email).limit(1).get();
+      if (!existing.empty) return res.json({ success: true, alreadySubscribed: true });
       const subscriberId = createHash('sha256').update(email).digest('hex');
       const subscriberRef = db.collection('subscribers').doc(subscriberId);
       let alreadySubscribed = false;
