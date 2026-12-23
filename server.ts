@@ -362,16 +362,17 @@ async function startServer() {
       const db = getAdminServices().db;
       const subscriberId = createHash('sha256').update(email).digest('hex');
       const subscriberRef = db.collection('subscribers').doc(subscriberId);
+      let alreadySubscribed = false;
       try {
         await subscriberRef.create({
           email,
           status: 'Active',
           createdAt: FieldValue.serverTimestamp(),
         });
-      let alreadySubscribed = false;
+      } catch (writeError) {
+        // A deterministic document ID makes repeated subscriptions idempotent.
         if (writeError?.code !== 6 && writeError?.code !== 'already-exists') throw writeError;
         alreadySubscribed = true;
-        if (writeError?.code !== 6 && writeError?.code !== 'already-exists') throw writeError;
       }
       return res.json({ success: true, alreadySubscribed });
     } catch (error) {
