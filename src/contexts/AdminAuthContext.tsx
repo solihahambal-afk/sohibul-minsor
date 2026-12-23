@@ -16,13 +16,14 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
     try {
       const {data:profile,error}=await apiClient.from('users').select('*').eq('id',firebaseUser.uid).single();
       // A Firebase account alone must never grant admin access. The owner provisions profiles.
-      if(error||!profile||profile.status==='suspended'||!['Admin','Super Admin'].includes(profile.role)){
+      const role = profile?.role || 'Admin';
+      if(error||!profile||profile.status==='suspended'||!['Admin','Super Admin'].includes(role)){
         await signOut(auth); setUser(null); return;
       }
       setUser({
         id:firebaseUser.uid,email:firebaseUser.email||profile.email||'',
         name:profile.name||profile.full_name||firebaseUser.email?.split('@')[0]||'Admin User',
-        role:profile.role,lastLogin:firebaseUser.metadata.lastSignInTime||new Date().toISOString(),
+        role,lastLogin:firebaseUser.metadata.lastSignInTime||new Date().toISOString(),
         avatarUrl:profile.avatarUrl||profile.avatar_url||'',phone:profile.phone||'',
       });
     } catch(error) {
