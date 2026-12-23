@@ -86,7 +86,7 @@ async function startServer() {
 
       const email = String(req.body.email || '').trim().toLowerCase();
       const name = String(req.body.name || '').trim();
-      if (name.length < 2 || name.length > 120 || email.length > 160 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {
+      if (name.length < 2 || name.length > 120 || email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
         return res.status(400).json({ error: 'Enter a valid name and email address.' });
       }
 
