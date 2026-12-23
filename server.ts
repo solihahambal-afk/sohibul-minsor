@@ -6,7 +6,7 @@ import { cert, getApps as getAdminApps, initializeApp as initializeAdminApp } fr
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
 
-import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 
 declare global {
   namespace Express {
@@ -340,6 +340,42 @@ async function startServer() {
       if (error?.message === 'LAST_SUPER_ADMIN') return res.status(409).json({ error: 'At least one Super Admin must remain active.' });
       console.error(error);
       return res.status(500).json({ error: 'Could not update the user role.' });
+    }
+  });
+
+  const subscriptionAttempts = new Map();
+  app.post('/api/public/subscribe', async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const attempt = subscriptionAttempts.get(ip);
+      if (attempt && attempt.resetAt > now && attempt.count >= 8) {
+        return res.status(429).json({ error: 'Too many subscription attempts. Please wait and try again.' });
+      }
+      if (!attempt || attempt.resetAt <= now) subscriptionAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+      else subscriptionAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
+
+      const email = String(req.body.email || '').trim().toLowerCase();
+      if (email.length > 160 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: 'Enter a valid email address.' });
+      }
+      const db = getAdminServices().db;
+      const subscriberId = createHash('sha256').update(email).digest('hex');
+      const subscriberRef = db.collection('subscribers').doc(subscriberId);
+      try {
+        await subscriberRef.create({
+          email,
+          status: 'Active',
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      } catch (writeError) {
+        // A deterministic document ID makes repeated subscriptions idempotent.
+        if (writeError?.code !== 6 && writeError?.code !== 'already-exists') throw writeError;
+      }
+      return res.json({ success: true });
+    } catch (error) {
+      console.error('Public newsletter subscription failed:', error);
+      return res.status(503).json({ error: 'Subscription is temporarily unavailable. Please try again later.' });
     }
   });
 
