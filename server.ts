@@ -51,6 +51,11 @@ async function startServer() {
       const profile = profiles.docs[0]?.data();
       const role = profile?.role; // Missing roles are denied; never infer administrator access.
       if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended' || profile.invitationStatus === 'pending') {
+        // Remove any stale browser-rule access mirror when the source profile is
+        // missing, suspended, pending, or no longer has an authorised role.
+        await services.db.collection('admin_access').doc(decoded.uid).delete().catch((revokeError) => {
+          console.error('Could not revoke stale administrator access:', revokeError);
+        });
         return res.status(403).json({ error: 'Your account is not authorised to manage customer records.' });
       }
       // Mirror the already-verified profile into a UID-keyed record that Firestore
