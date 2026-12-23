@@ -39,8 +39,12 @@ export default function ContactPage() {
       apiClient.functions.invoke("email-handler", {
         body: {
           type: "contact",
-          subject: \`New Contact Message: \${dataToSubmit.subject}\`,
-          html: \`<h2>New message from \${dataToSubmit.name}</h2>
+          subject: 'New Contact Message: ' + dataToSubmit.subject,
+          html: '<h2>New message from ' + dataToSubmit.name + '</h2>' +
+            '<p><strong>Email:</strong> ' + dataToSubmit.email + '</p>' +
+            '<p><strong>Phone:</strong> ' + (dataToSubmit.phone || 'N/A') + '</p>' +
+            '<p><strong>Subject:</strong> ' + dataToSubmit.subject + '</p>' +
+            '<p><strong>Message:</strong><br/>' + dataToSubmit.message + '</p>'
                  <p><strong>Email:</strong> \${dataToSubmit.email}</p>
                  <p><strong>Phone:</strong> \${dataToSubmit.phone || 'N/A'}</p>
                  <p><strong>Subject:</strong> \${dataToSubmit.subject}</p>
