@@ -457,29 +457,20 @@ export default function NewsPage() {
               if (!email) return;
               setIsSubscribing(true);
               try {
-                const emailToSubscribe = email;
-                
-                const { data: existingSubscribers } = await apiClient.from('subscribers').select('email').eq('email', emailToSubscribe).limit(1);
-                
-                if (existingSubscribers && existingSubscribers.length > 0) {
+                const emailToSubscribe = email.trim().toLowerCase();
+                const response = await fetch('/api/public/subscribe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ email: emailToSubscribe }),
+                });
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || 'Failed to subscribe.');
+                if (result.alreadySubscribed) {
                   toast.error('Thank you, you have subscribed before');
                   setIsSubscribing(false);
                   return;
                 }
 
-                const { error } = await apiClient.from('subscribers').insert([
-                  { email: emailToSubscribe, status: 'Active' }
-                ]);
-                
-                if (error) {
-                  if (error.code === '23505' || error.message?.includes('unique') || error.message?.includes('duplicate')) {
-                    toast.error('Thank you, you have subscribed before');
-                    setIsSubscribing(false);
-                    return;
-                  }
-                  throw error;
-                }
-                
                 try {
                   apiClient.functions.invoke("send-mail", {
                     body: { type: "welcome", payload: { email } }
