@@ -349,6 +349,43 @@ async function startServer() {
     }
   });
 
+  const contactAttempts = new Map();
+  app.post('/api/public/contact', async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const attempt = contactAttempts.get(ip);
+      if (attempt && attempt.resetAt > now && attempt.count >= 6) {
+        return res.status(429).json({ error: 'Too many messages. Please wait before sending another.' });
+      }
+      if (!attempt || attempt.resetAt <= now) contactAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+      else contactAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
+
+      const name = String(req.body.name || '').trim();
+      const email = String(req.body.email || '').trim().toLowerCase();
+      const phone = String(req.body.phone || '').trim();
+      const subject = String(req.body.subject || '').trim();
+      const message = String(req.body.message || '').trim();
+      if (name.length < 2 || name.length > 120 || email.length < 5 || email.length > 160
+        || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)
+        || phone.length > 30 || subject.length < 2 || subject.length > 160
+        || message.length < 5 || message.length > 5000) {
+        return res.status(400).json({ error: 'Please check the contact form fields and try again.' });
+      }
+
+      const db = getAdminServices().db;
+      await db.collection('messages').add({
+        name, email, phone, subject, message,
+        status: 'Unread',
+        created_at: new Date().toISOString(),
+      });
+      return res.status(201).json({ success: true });
+    } catch (error) {
+      console.error('Public contact submission failed:', error);
+      return res.status(503).json({ error: 'Your message could not be submitted right now. Please try again later.' });
+    }
+  });
+
   const subscriptionAttempts = new Map();
   app.post('/api/public/subscribe', async (req, res) => {
     try {
