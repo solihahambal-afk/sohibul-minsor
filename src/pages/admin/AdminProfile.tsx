@@ -55,7 +55,7 @@ export default function AdminProfile() {
         avatar_url: formData.avatarUrl,
         email: formData.email,
         phone: formData.phone
-      }).eq('uid', auth.currentUser.uid).select().single();
+      }).eq('id', auth.currentUser.uid).select().single();
 
       if (error) throw error;
       await checkAuth();

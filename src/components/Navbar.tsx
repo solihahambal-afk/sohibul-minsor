@@ -11,6 +11,7 @@ const NAV_LINKS = [
   { name: 'Scholarships', path: '/scholarships' },
   { name: 'News & Updates', path: '/news' },
   { name: 'Contact', path: '/contact' },
+  { name: 'Track Application', path: '/track-application' },
 ];
 
 export default function Navbar() {
