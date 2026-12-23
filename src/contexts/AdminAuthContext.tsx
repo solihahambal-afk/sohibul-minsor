@@ -16,7 +16,7 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
     try {
       const {data:profile,error}=await apiClient.from('users').select('*').eq('id',firebaseUser.uid).single();
       // A Firebase account alone must never grant admin access. The owner provisions profiles.
-      const role = profile?.role || 'Admin';
+      const role = profile?.role; // Missing roles are denied; never infer administrator access.
       if(error||!profile||profile.status==='suspended'||!['Admin','Super Admin'].includes(role)){
         await signOut(auth); setUser(null); return;
       }
