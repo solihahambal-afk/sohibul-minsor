@@ -53,6 +53,14 @@ async function startServer() {
       if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended' || profile.invitationStatus === 'pending') {
         return res.status(403).json({ error: 'Your account is not authorised to manage customer records.' });
       }
+      // Mirror the already-verified profile into a UID-keyed record that Firestore
+      // Security Rules can check without querying the legacy users collection.
+      await services.db.collection('admin_access').doc(decoded.uid).set({
+        uid: decoded.uid,
+        role,
+        status: 'active',
+        syncedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
       req.adminContext = { uid: decoded.uid, role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
       return next();
     } catch (error) {
@@ -112,6 +120,10 @@ async function startServer() {
       console.error('Administrator invitation activation failed:', error);
       return res.status(401).json({ error: 'Could not verify and activate this invitation.' });
     }
+  });
+
+  app.get('/api/admin/session', requireAdmin, (req, res) => {
+    return res.json({ uid: req.adminContext.uid, role: req.adminContext.role, name: req.adminContext.name });
   });
 
   app.get('/api/admin/users', requireAdmin, async (req, res) => {
@@ -307,6 +319,12 @@ async function startServer() {
           }
         }
         transaction.update(target.ref, { role, roleUpdatedAt: FieldValue.serverTimestamp(), roleUpdatedBy: ctx.uid });
+        transaction.set(ctx.db.collection('admin_access').doc(req.params.uid), {
+          uid: req.params.uid,
+          role,
+          status: 'active',
+          syncedAt: FieldValue.serverTimestamp(),
+        }, { merge: true });
         transaction.set(auditRef, {
           action: 'administrator_role_changed',
           actorUid: ctx.uid,
