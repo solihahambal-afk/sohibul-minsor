@@ -20,7 +20,166 @@ async function startServer() {
   });
 
 
-// Template generator for emails
+
+  // Trusted server-side customer API. Credentials are never sent to the browser.
+  const getAdminServices = () => {
+    const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (!raw) throw new Error('Firebase Admin service account is not configured.');
+    const serviceAccount = JSON.parse(raw);
+    const adminApp = getAdminApps().find((item) => item.name === 'smc-customer-admin')
+      || initializeAdminApp({ credential: cert(serviceAccount), projectId: serviceAccount.project_id }, 'smc-customer-admin');
+    const databaseId = process.env.FIRESTORE_DATABASE_ID || 'ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23';
+    return { auth: getFirebaseAdminAuth(adminApp), db: getFirebaseAdminFirestore(adminApp, databaseId) };
+  };
+
+  const requireAdmin = async (req, res, next) => {
+    try {
+      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      if (!token) return res.status(401).json({ error: 'Please sign in to continue.' });
+      const services = getAdminServices();
+      const decoded = await services.auth.verifyIdToken(token);
+      const profiles = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
+      const profile = profiles.docs[0]?.data();
+      if (!profile || !['Admin', 'Super Admin'].includes(profile.role) || profile.status === 'suspended') {
+        return res.status(403).json({ error: 'Your account is not authorised to manage customer records.' });
+      }
+      req.adminContext = { uid: decoded.uid, role: profile.role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
+      return next();
+    } catch (error) {
+      console.error('Admin API authentication failed:', error);
+      const unavailable = String(error?.message || '').includes('not configured');
+      return res.status(unavailable ? 503 : 401).json({ error: unavailable ? 'Customer management needs Firebase Admin credentials configured on the server.' : 'Your session could not be verified. Please sign in again.' });
+    }
+  };
+
+  const statuses = ['Received', 'Under Review', 'Processing', 'Awaiting Documents', 'Approved', 'Successful', 'Rejected', 'Cancelled'];
+  const toIso = (value) => value?.toDate ? value.toDate().toISOString() : (value ? new Date(value).toISOString() : null);
+  const makeReference = (prefix, bytes = 6) => prefix + '-' + new Date().getFullYear() + '-' + randomBytes(bytes).toString('hex').toUpperCase();
+
+  app.get('/api/admin/customers', requireAdmin, async (req, res) => {
+    try {
+      const db = req.adminContext.db;
+      const snapshot = await db.collection('customers').orderBy('createdAt', 'desc').limit(300).get();
+      return res.json({ customers: snapshot.docs.map((item) => ({ id: item.id, ...item.data(), createdAt: toIso(item.data().createdAt) })) });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load customer records.' }); }
+  });
+
+  app.post('/api/admin/customers', requireAdmin, async (req, res) => {
+    try {
+      const name = String(req.body.name || '').trim();
+      const phone = String(req.body.phone || '').trim();
+      const email = String(req.body.email || '').trim().toLowerCase();
+      if (name.length < 2 || phone.length < 6 || email.length > 160) return res.status(400).json({ error: 'Enter a valid customer name and phone number.' });
+      const ctx = req.adminContext;
+      const ref = ctx.db.collection('customers').doc();
+      const customerCode = makeReference('SMC-C', 4);
+      await ref.set({ customerCode, name, phone, email: email || null, createdAt: FieldValue.serverTimestamp(), createdBy: ctx.uid, createdByName: ctx.name });
+      return res.status(201).json({ id: ref.id, customerCode });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not save the customer record.' }); }
+  });
+
+  app.get('/api/admin/applications', requireAdmin, async (req, res) => {
+    try {
+      const db = req.adminContext.db;
+      const [apps, customerDocs] = await Promise.all([
+        db.collection('service_applications').orderBy('createdAt', 'desc').limit(300).get(),
+        db.collection('customers').limit(500).get()
+      ]);
+      const customerMap = new Map(customerDocs.docs.map((doc) => [doc.id, doc.data()]));
+      const applications = apps.docs.map((doc) => {
+        const data = doc.data();
+        const customer = customerMap.get(data.customerId) || {};
+        return { id: doc.id, trackingRef: data.trackingRef, customerId: data.customerId, customerName: customer.name || 'Unknown customer', serviceName: data.serviceName, status: data.status, customerVisibleNote: data.customerVisibleNote || '', createdAt: toIso(data.createdAt), updatedAt: toIso(data.updatedAt) };
+      });
+      return res.json({ applications });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load service applications.' }); }
+  });
+
+  app.post('/api/admin/applications', requireAdmin, async (req, res) => {
+    try {
+      const customerId = String(req.body.customerId || '').trim();
+      const serviceName = String(req.body.serviceName || '').trim();
+      if (!customerId || serviceName.length < 2 || serviceName.length > 120) return res.status(400).json({ error: 'Choose a customer and enter a valid service name.' });
+      const ctx = req.adminContext;
+      const customer = await ctx.db.collection('customers').doc(customerId).get();
+      if (!customer.exists) return res.status(404).json({ error: 'Customer record not found.' });
+      const ref = ctx.db.collection('service_applications').doc();
+      const trackingRef = makeReference('SMC', 7);
+      const trackingPin = String(randomInt(10000000, 100000000));
+      const salt = randomBytes(16).toString('hex');
+      const pinHash = scryptSync(trackingPin, salt, 64).toString('hex');
+      const note = 'We have received your application.';
+      await ref.set({ trackingRef, customerId, serviceName, status: 'Received', customerVisibleNote: note, trackingPinSalt: salt, trackingPinHash: pinHash, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), createdBy: ctx.uid });
+      await ctx.db.collection('service_history').add({ applicationId: ref.id, status: 'Received', customerVisibleNote: note, internalNote: '', createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
+      return res.status(201).json({ id: ref.id, trackingRef, trackingPin });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not create the service application.' }); }
+  });
+
+  app.patch('/api/admin/applications/:id', requireAdmin, async (req, res) => {
+    try {
+      const status = String(req.body.status || '');
+      const customerVisibleNote = String(req.body.customerVisibleNote || '').trim().slice(0, 500);
+      const internalNote = String(req.body.internalNote || '').trim().slice(0, 2000);
+      if (!statuses.includes(status)) return res.status(400).json({ error: 'Choose a valid application status.' });
+      const ctx = req.adminContext;
+      const ref = ctx.db.collection('service_applications').doc(req.params.id);
+      const current = await ref.get();
+      if (!current.exists) return res.status(404).json({ error: 'Application not found.' });
+      const previousStatus = current.data().status || 'Received';
+      await ref.update({ status, customerVisibleNote, updatedAt: FieldValue.serverTimestamp(), updatedBy: ctx.uid });
+      await ctx.db.collection('service_history').add({ applicationId: ref.id, previousStatus, status, customerVisibleNote, internalNote, createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
+      return res.json({ success: true });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not update the application.' }); }
+  });
+
+  app.patch('/api/admin/users/:uid/role', requireAdmin, async (req, res) => {
+    try {
+      const ctx = req.adminContext;
+      if (ctx.role !== 'Super Admin') return res.status(403).json({ error: 'Only the owner can change administrator roles.' });
+      if (req.params.uid === ctx.uid) return res.status(400).json({ error: 'You cannot change your own role.' });
+      const role = req.body.role;
+      if (!['Admin', 'Super Admin'].includes(role)) return res.status(400).json({ error: 'Invalid role.' });
+      const users = await ctx.db.collection('users').where('id', '==', req.params.uid).limit(1).get();
+      if (users.empty) return res.status(404).json({ error: 'User not found.' });
+      await users.docs[0].ref.update({ role });
+      return res.json({ success: true, role });
+    } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not update the user role.' }); }
+  });
+
+  const trackingAttempts = new Map();
+  app.post('/api/public/track', async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || 'unknown';
+      const now = Date.now();
+      const attempt = trackingAttempts.get(ip);
+      if (attempt && attempt.resetAt > now && attempt.count >= 12) return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
+      if (!attempt || attempt.resetAt <= now) trackingAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+      else trackingAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
+      const reference = String(req.body.reference || '').trim().toUpperCase();
+      const pin = String(req.body.pin || '').trim();
+      if (!reference || !/^\d{8}$/.test(pin)) return res.status(400).json({ error: 'Enter your tracking reference and 8-digit PIN.' });
+      const db = getAdminServices().db;
+      const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
+      const application = matches.docs[0];
+      if (!application) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      const data = application.data();
+      const supplied = scryptSync(pin, data.trackingPinSalt, 64);
+      const expected = Buffer.from(data.trackingPinHash, 'hex');
+      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      const customer = await db.collection('customers').doc(data.customerId).get();
+      const nameParts = String(customer.data()?.name || 'Customer').split(/\s+/);
+      const displayName = nameParts.length > 1 ? nameParts[0] + ' ' + nameParts[nameParts.length - 1].charAt(0) + '.' : nameParts[0];
+      const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).orderBy('createdAt', 'asc').get();
+      const history = historySnapshot.docs.map((item) => ({ status: item.data().status, note: item.data().customerVisibleNote || '', createdAt: toIso(item.data().createdAt) }));
+      return res.json({ trackingRef: data.trackingRef, customerName: displayName, serviceName: data.serviceName, status: data.status, customerVisibleNote: data.customerVisibleNote || '', history });
+    } catch (error) {
+      console.error('Public tracking failed:', error);
+      return res.status(503).json({ error: 'Tracking is temporarily unavailable. Please contact our office.' });
+    }
+  });
+
+
+  // Template generator for emails
 const generateEmailTemplate = (title, contentHtml) => {
   return `
   <!DOCTYPE html>
