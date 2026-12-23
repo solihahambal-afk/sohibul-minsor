@@ -101,7 +101,7 @@ export class ApiMockBuilder {
             
             if (this.filters.eq) {
               for (const [col, val] of this.filters.eq) {
-                q = fsQuery(q, where(col === 'id' ? '__name__' : col, '==', val));
+                q = fsQuery(q, where(col === 'id' && this.tableName !== 'users' ? '__name__' : col, '==', val));
               }
             }
             if (this.filters.neq) {
@@ -135,13 +135,12 @@ export class ApiMockBuilder {
           let docsToModify: any[] = [];
           if (this.filters.eq && this.filters.eq.some(([col]: any) => col === 'id')) {
              const idVal = this.filters.eq.find(([col]: any) => col === 'id')[1];
-             const d = await getDoc(doc(colRef, idVal));
-             if (d.exists()) {
-               docsToModify = [d];
-             } else {
-               // Support legacy records whose logical id is stored in a field.
+             if (this.tableName === 'users') {
                const snapshot = await getDocs(fsQuery(colRef, where('id', '==', idVal)));
                docsToModify = snapshot.docs;
+             } else {
+               const d = await getDoc(doc(colRef, idVal));
+               if (d.exists()) docsToModify = [d];
              }
           } else {
              let q: any = colRef;
