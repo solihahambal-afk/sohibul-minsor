@@ -3,6 +3,7 @@ import { apiClient } from '../../lib/apiClient';
 import { Toaster, toast } from 'react-hot-toast';
 import { UserCircle, Shield, ShieldAlert, Trash2 } from 'lucide-react';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
+import { adminRequest } from '../../lib/customerApi';
 
 export default function AdminUsers() {
   const { user } = useAdminAuth();
@@ -36,8 +37,7 @@ export default function AdminUsers() {
     const newRole = currentRole === 'Super Admin' ? 'Admin' : 'Super Admin';
     
     try {
-      const { error } = await apiClient.from('users').update({ role: newRole }).eq('id', userId);
-      if (error) throw error;
+      await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/role`, 'PATCH', { role: newRole });
       toast.success(`Role updated to ${newRole}`);
       fetchUsers();
     } catch (error) {
