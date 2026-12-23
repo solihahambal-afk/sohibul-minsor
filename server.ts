@@ -78,6 +78,66 @@ async function startServer() {
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load administrator accounts.' }); }
   });
 
+  app.post('/api/admin/users/invite', requireAdmin, async (req, res) => {
+    let createdUid: string | null = null;
+    try {
+      const ctx = req.adminContext;
+      if (ctx.role !== 'Super Admin') return res.status(403).json({ error: 'Only a Super Admin can invite administrators.' });
+
+      const email = String(req.body.email || '').trim().toLowerCase();
+      const name = String(req.body.name || '').trim();
+      if (name.length < 2 || name.length > 120 || email.length > 160 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: 'Enter a valid name and email address.' });
+      }
+
+      const services = getAdminServices();
+      try {
+        await services.auth.getUserByEmail(email);
+        return res.status(409).json({ error: 'A Firebase account already exists for this email address.' });
+      } catch (lookupError) {
+        if (lookupError?.code !== 'auth/user-not-found') throw lookupError;
+      }
+
+      const temporaryPassword = randomBytes(48).toString('base64url');
+      const invitedUser = await services.auth.createUser({ email, displayName: name, password: temporaryPassword, emailVerified: false, disabled: false });
+      createdUid = invitedUser.uid;
+      const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || 'https://sohibulminsorclassic.com/admin/login';
+      const setupLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+
+      const profileRef = ctx.db.collection('users').doc();
+      const auditRef = ctx.db.collection('admin_audit_logs').doc();
+      const batch = ctx.db.batch();
+      batch.set(profileRef, {
+        id: invitedUser.uid,
+        email,
+        name,
+        role: 'Admin',
+        status: 'active',
+        invitationStatus: 'pending',
+        invitedAt: FieldValue.serverTimestamp(),
+        invitedBy: ctx.uid,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      batch.set(auditRef, {
+        action: 'administrator_invited',
+        actorUid: ctx.uid,
+        targetUid: invitedUser.uid,
+        assignedRole: 'Admin',
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+
+      return res.status(201).json({ success: true, email, name, role: 'Admin', setupLink });
+    } catch (error) {
+      if (createdUid) {
+        try { await getAdminServices().auth.deleteUser(createdUid); } catch (cleanupError) { console.error('Could not roll back invited Firebase account:', cleanupError); }
+      }
+      if (error?.code === 'auth/email-already-exists') return res.status(409).json({ error: 'A Firebase account already exists for this email address.' });
+      console.error('Administrator invitation failed:', error);
+      return res.status(500).json({ error: 'Could not create the administrator invitation. No invitation email was sent.' });
+    }
+  });
+
   app.get('/api/admin/customers', requireAdmin, async (req, res) => {
     try {
       const db = req.adminContext.db;
