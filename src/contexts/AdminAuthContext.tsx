@@ -14,10 +14,26 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
 
   const fetchProfile=useCallback(async(firebaseUser:User)=>{
     try {
-      const {data:profile,error}=await apiClient.from('users').select('*').eq('id',firebaseUser.uid).single();
+      const {data:loadedProfile,error}=await apiClient.from('users').select('*').eq('id',firebaseUser.uid).single();
+      let profile = loadedProfile;
+      // A pending invitation is activated only after the invitee signs in with the
+      // password they set through the private Firebase password-setup link.
+      if (!error && profile?.invitationStatus === 'pending') {
+        const token = await firebaseUser.getIdToken();
+        const response = await fetch('/api/admin/invitations/activate', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        });
+        if (!response.ok) {
+          await signOut(auth);
+          setUser(null);
+          return;
+        }
+        profile = { ...profile, status: 'active', invitationStatus: 'accepted' };
+      }
       // A Firebase account alone must never grant admin access. The owner provisions profiles.
       const role = profile?.role; // Missing roles are denied; never infer administrator access.
-      if(error||!profile||profile.status==='suspended'||!['Admin','Super Admin'].includes(role)){
+      if(error||!profile||profile.status==='suspended'||profile.invitationStatus==='pending'||!['Admin','Super Admin'].includes(role)){
         await signOut(auth); setUser(null); return;
       }
       setUser({
