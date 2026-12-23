@@ -40,6 +40,7 @@ service cloud.firestore {
     match /customers/{id} { allow read, write: if false; }
     match /service_applications/{id} { allow read, write: if false; }
     match /service_history/{id} { allow read, write: if false; }
+    match /customer_reviews/{id} { allow read, write: if false; }
 
     // Default-deny for every collection not explicitly listed above.
     match /{document=**} { allow read, write: if false; }
