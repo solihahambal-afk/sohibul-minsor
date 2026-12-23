@@ -1,9 +1,21 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
+    function signedIn() {
+      return request.auth != null;
+    }
 
-    // Admin profiles are provisioned by the trusted server only.
+    // This UID-keyed record is written only by the trusted Firebase Admin SDK.
+    // It is mirrored from the existing users profile after server verification.
+    function hasAdminAccess() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admin_access/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admin_access/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/admin_access/$(request.auth.uid)).data.role in ['Admin', 'Super Admin'];
+    }
+
+    // Admin profiles remain private to their owner in the browser. Provisioning,
+    // invitations and role changes are performed by trusted server endpoints.
     match /users/{userId} {
       allow read: if signedIn() && resource.data.id == request.auth.uid;
       allow create, delete: if false;
@@ -13,44 +25,88 @@ service cloud.firestore {
           .hasOnly(['full_name', 'name', 'avatar_url', 'avatarUrl', 'email', 'phone']);
     }
 
-    // Public website content remains readable; authenticated admins manage it.
-    match /news/{id} { allow read: if true; allow write: if signedIn(); }
-    match /services/{id} { allow read: if true; allow write: if signedIn(); }
-    match /hajj_umrah_packages/{id} { allow read: if true; allow write: if signedIn(); }
-    match /scholarships/{id} { allow read: if true; allow write: if signedIn(); }
-    match /gallery/{id} { allow read: if true; allow write: if signedIn(); }
-    match /settings/{id} { allow read: if true; allow write: if signedIn(); }
+    // Never expose the server-managed access mirror or audit trail to clients.
+    match /admin_access/{uid} {
+      allow read, write: if false;
+    }
+    match /admin_audit_logs/{id} {
+      allow read, write: if false;
+    }
+
+    // Public visitors can read only published/active content. Admins can manage
+    // all records, including drafts and inactive entries.
+    match /news/{id} {
+      allow read: if hasAdminAccess() || resource.data.status == 'Published';
+      allow create, update, delete: if hasAdminAccess();
+    }
+    match /services/{id} {
+      allow read: if hasAdminAccess() || resource.data.status == 'Active';
+      allow create, update, delete: if hasAdminAccess();
+    }
+    match /hajj_umrah_packages/{id} {
+      allow read: if hasAdminAccess() || resource.data.status == 'Open';
+      allow create, update, delete: if hasAdminAccess();
+    }
+    match /scholarships/{id} {
+      allow read: if hasAdminAccess() || resource.data.status == 'Open';
+      allow create, update, delete: if hasAdminAccess();
+    }
     match /testimonials/{id} {
-      allow read: if resource.data.isPublished == true || signedIn();
-      allow write: if signedIn();
+      allow read: if hasAdminAccess() || resource.data.isPublished == true;
+      allow create, update, delete: if hasAdminAccess();
+    }
+    match /gallery/{id} {
+      allow read, write: if hasAdminAccess();
+    }
+    match /settings/{id} {
+      allow read, write: if hasAdminAccess();
     }
 
-    // Website forms may submit; only signed-in admins can read/manage submissions.
+    // Contact form submissions are public, but only admins can read or manage
+    // the resulting messages. The client cannot create arbitrary document fields.
     match /messages/{id} {
-      allow create: if true;
-      allow read, update, delete: if signedIn();
+      allow create: if request.resource.data.keys().hasOnly([
+          'name', 'email', 'phone', 'subject', 'message', 'status', 'created_at'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 160
+        && request.resource.data.subject is string
+        && request.resource.data.subject.size() >= 2
+        && request.resource.data.subject.size() <= 160
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 5
+        && request.resource.data.message.size() <= 5000
+        && request.resource.data.status == 'Unread';
+      allow read, update, delete: if hasAdminAccess();
     }
+
+    // Subscription creation is handled by a server endpoint so public users
+    // never need permission to read the subscriber list.
     match /subscribers/{id} {
-      allow create: if true;
-      allow read, update, delete: if signedIn();
+      allow read, update, delete: if hasAdminAccess();
+      allow create: if false;
     }
 
-    // Security audit records are server-only. Firebase Admin SDK writes them;
-    // browser clients must never read, create, update, or delete them.
-    match /admin_audit_logs/{id} { allow read, write: if false; }
+    // Sensitive customer and application records are server-only.
+    match /customers/{id} {
+      allow read, write: if false;
+    }
+    match /service_applications/{id} {
+      allow read, write: if false;
+    }
+    match /service_history/{id} {
+      allow read, write: if false;
+    }
+    match /customer_reviews/{id} {
+      allow read, write: if false;
+    }
 
-    // Sensitive customer records are accessed only through the authenticated
-    // server API using Firebase Admin SDK, never directly from browser clients.
-    match /customers/{id} { allow read, write: if false; }
-    match /service_applications/{id} { allow read, write: if false; }
-    match /service_history/{id} { allow read, write: if false; }
-    match /customer_reviews/{id} { allow read, write: if false; }
-
-    // Preserve authenticated access for other existing application collections,
-    // while keeping user profiles and private customer data server-only.
-    match /{collection}/{document=**} {
-      allow read, write: if signedIn()
-        && !(collection in ['users', 'customers', 'service_applications', 'service_history', 'customer_reviews', 'admin_audit_logs']);
+    // Default deny: new collections must receive an explicit policy above.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
