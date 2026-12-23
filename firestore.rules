@@ -1,21 +1,47 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+
+    // Admin profiles are provisioned by the trusted server only.
     match /users/{userId} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow read: if signedIn();
+      allow create, delete: if false;
+      allow update: if signedIn()
+        && resource.data.id == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['full_name', 'name', 'avatar_url', 'avatarUrl', 'email', 'phone']);
     }
-    match /subscribers/{subscriberId} {
-      allow read: if request.auth != null;
-      allow write: if true;
+
+    // Public website content remains readable; authenticated admins manage it.
+    match /news/{id} { allow read: if true; allow write: if signedIn(); }
+    match /services/{id} { allow read: if true; allow write: if signedIn(); }
+    match /hajj_umrah_packages/{id} { allow read: if true; allow write: if signedIn(); }
+    match /scholarships/{id} { allow read: if true; allow write: if signedIn(); }
+    match /gallery/{id} { allow read: if true; allow write: if signedIn(); }
+    match /settings/{id} { allow read: if true; allow write: if signedIn(); }
+    match /testimonials/{id} {
+      allow read: if resource.data.isPublished == true || signedIn();
+      allow write: if signedIn();
     }
-    match /messages/{messageId} {
-      allow read: if request.auth != null;
-      allow write: if true;
+
+    // Website forms may submit; only signed-in admins can read/manage submissions.
+    match /messages/{id} {
+      allow create: if true;
+      allow read, update, delete: if signedIn();
     }
-    match /{document=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+    match /subscribers/{id} {
+      allow create: if true;
+      allow read, update, delete: if signedIn();
     }
+
+    // Sensitive customer records are accessed only through the authenticated
+    // server API using Firebase Admin SDK, never directly from browser clients.
+    match /customers/{id} { allow read, write: if false; }
+    match /service_applications/{id} { allow read, write: if false; }
+    match /service_history/{id} { allow read, write: if false; }
+
+    // Default-deny for every collection not explicitly listed above.
+    match /{document=**} { allow read, write: if false; }
   }
 }
