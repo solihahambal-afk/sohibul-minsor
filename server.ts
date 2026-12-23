@@ -545,8 +545,14 @@ async function startServer() {
         const publicRef = existingPublic.empty
           ? db.collection('testimonials').doc()
           : existingPublic.docs[0].ref;
+        // Resolve the current customer record so older reviews created while
+        // names were masked are also published with the customer's full name.
+        const customerSnapshot = review.customerId
+          ? await db.collection('customers').doc(review.customerId).get()
+          : null;
+        const fullCustomerName = String(customerSnapshot?.data()?.name || review.author || 'Verified customer').trim();
         const publicData = {
-          author: review.author || 'Verified customer',
+          author: fullCustomerName,
           role: review.serviceName || 'Customer',
           content: review.testimonial,
           rating: String(review.rating || 5),
