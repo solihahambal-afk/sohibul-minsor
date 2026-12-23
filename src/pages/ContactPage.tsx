@@ -45,10 +45,6 @@ export default function ContactPage() {
             '<p><strong>Phone:</strong> ' + (dataToSubmit.phone || 'N/A') + '</p>' +
             '<p><strong>Subject:</strong> ' + dataToSubmit.subject + '</p>' +
             '<p><strong>Message:</strong><br/>' + dataToSubmit.message + '</p>'
-                 <p><strong>Email:</strong> \${dataToSubmit.email}</p>
-                 <p><strong>Phone:</strong> \${dataToSubmit.phone || 'N/A'}</p>
-                 <p><strong>Subject:</strong> \${dataToSubmit.subject}</p>
-                 <p><strong>Message:</strong><br/>\${dataToSubmit.message}</p>\`
         }
       }).catch(emailErr => {
         console.error("Failed to send contact email async:", emailErr);
