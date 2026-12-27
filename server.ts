@@ -7,7 +7,7 @@ import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initia
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
 
-import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 
 declare global {
   namespace Express {
