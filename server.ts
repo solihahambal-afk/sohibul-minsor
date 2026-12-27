@@ -472,7 +472,7 @@ async function startServer() {
       const db = getAdminServices().db;
       const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
       const application = matches.docs[0];
-      if (!application) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      if (!application) return res.status(404).json({ error: 'We could not find an application with that tracking code. Check the code and try again.' });
       const data = application.data();
       const customer = await db.collection('customers').doc(data.customerId).get();
       const displayName = String(customer.data()?.name || 'Customer').trim();
@@ -515,7 +515,7 @@ async function startServer() {
       const db = getAdminServices().db;
       const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
       const application = matches.docs[0];
-      if (!application) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      if (!application) return res.status(404).json({ error: 'We could not find an application with that tracking code. Check the code and try again.' });
       const data = application.data();
       if (data.status !== 'Successful') return res.status(403).json({ error: 'You can submit a testimonial after your service has been marked Successful.' });
 
