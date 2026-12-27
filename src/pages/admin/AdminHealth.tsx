@@ -13,9 +13,9 @@ interface ServiceStatus {
 
 export default function AdminHealth() {
   const [services, setServices] = useState<Record<string, ServiceStatus>>({
-    auth: { name: 'Firebase Authentication', status: 'checking', message: 'Checking...', icon: Shield },
-    firestore: { name: 'Firestore Database', status: 'checking', message: 'Checking...', icon: Database },
-    storage: { name: 'Firebase Storage', status: 'checking', message: 'Checking...', icon: Cloud },
+    auth: { name: 'Authentication Service', status: 'checking', message: 'Checking...', icon: Shield },
+    firestore: { name: 'Database Service', status: 'checking', message: 'Checking...', icon: Database },
+    storage: { name: 'Media Storage', status: 'checking', message: 'Checking...', icon: Cloud },
     email: { name: 'Email Service', status: 'checking', message: 'Checking...', icon: Mail },
     network: { name: 'Internet Connection', status: 'checking', message: 'Checking...', icon: Globe },
     api: { name: 'Backend API', status: 'checking', message: 'Checking...', icon: Server }
@@ -44,7 +44,7 @@ export default function AdminHealth() {
         newServices.auth = { ...services.auth, status: 'warning', message: 'No active user session' };
       }
     } catch (err: any) {
-      newServices.auth = { ...services.auth, status: 'error', message: err.message };
+      newServices.auth = { ...services.auth, status: 'error', message: 'Authentication service unavailable' };
     }
     setServices({ ...newServices });
 
@@ -54,10 +54,10 @@ export default function AdminHealth() {
         ? query(collection(db, 'users'), where('id', '==', auth.currentUser.uid), limit(1))
         : query(collection(db, 'services'), where('status', '==', 'Active'), limit(1));
       await getDocs(q);
-      newServices.firestore = { ...services.firestore, status: 'healthy', message: 'Connected to Cloud Firestore' };
+      newServices.firestore = { ...services.firestore, status: 'healthy', message: 'Connected to database' };
     } catch (err: any) {
-      console.error("Firestore health check failed:", err);
-      newServices.firestore = { ...services.firestore, status: 'error', message: 'Could not reach Cloud Firestore backend' };
+      console.error("Database health check failed:", err);
+      newServices.firestore = { ...services.firestore, status: 'error', message: 'Could not reach database backend' };
     }
     setServices({ ...newServices });
 
@@ -72,7 +72,7 @@ export default function AdminHealth() {
          newServices.email = { ...services.email, status: 'warning', message: 'Could not verify email service' };
       }
     } catch (err: any) {
-      newServices.api = { ...services.api, status: 'error', message: err.message };
+      newServices.api = { ...services.api, status: 'error', message: 'API connection failed' };
       newServices.email = { ...services.email, status: 'error', message: 'API connection failed' };
     }
     

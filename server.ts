@@ -1,8 +1,9 @@
 import express from 'express';
+import { readFileSync } from 'node:fs';
 import path from 'path';
 import cors from 'cors';
 import { createServer as createViteServer } from 'vite';
-import { cert, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
+import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
 
@@ -25,20 +26,33 @@ async function startServer() {
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', database: 'Firestore configured via Client SDK' });
+    res.json({ status: 'ok', database: 'Connected' });
   });
 
 
 
-  // Trusted server-side customer API. Credentials are never sent to the browser.
+  // Trusted server-side customer API using Application Default Credentials.
+  const loadFirebaseConfig = () => {
+    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
+    return JSON.parse(readFileSync(configPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+  };
+
   const getAdminServices = () => {
-    const raw = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    if (!raw) throw new Error('Firebase Admin service account is not configured.');
-    const serviceAccount = JSON.parse(raw);
-    const adminApp = getAdminApps().find((item) => item.name === 'smc-customer-admin')
-      || initializeAdminApp({ credential: cert(serviceAccount), projectId: serviceAccount.project_id }, 'smc-customer-admin');
-    const databaseId = process.env.FIRESTORE_DATABASE_ID || 'ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23';
-    return { auth: getFirebaseAdminAuth(adminApp), db: getFirebaseAdminFirestore(adminApp, databaseId) };
+    const firebaseConfig = loadFirebaseConfig();
+    if (!firebaseConfig.projectId) {
+      throw new Error('Firebase projectId is missing in firebase-applet-config.json.');
+    }
+    const adminApp = getAdminApps().length
+      ? getAdminApp()
+      : initializeAdminApp({ projectId: firebaseConfig.projectId });
+    const databaseId = process.env.FIRESTORE_DATABASE_ID || firebaseConfig.firestoreDatabaseId;
+    const db = databaseId && databaseId !== '(default)'
+      ? getFirebaseAdminFirestore(adminApp, databaseId)
+      : getFirebaseAdminFirestore(adminApp);
+    return { auth: getFirebaseAdminAuth(adminApp), db };
   };
 
   const requireAdmin = async (req, res, next) => {
@@ -68,10 +82,15 @@ async function startServer() {
       }, { merge: true });
       req.adminContext = { uid: decoded.uid, role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
       return next();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Admin API authentication failed:', error);
-      const unavailable = String(error?.message || '').includes('not configured');
-      return res.status(unavailable ? 503 : 401).json({ error: unavailable ? 'Customer management needs Firebase Admin credentials configured on the server.' : 'Your session could not be verified. Please sign in again.' });
+      const message = String(error?.message || '');
+      const isPermissionDenied = error?.code === 7 || message.includes('PERMISSION_DENIED');
+      const unavailable = message.includes('missing in firebase-applet-config.json');
+      if (isPermissionDenied) {
+        return res.status(503).json({ error: 'Server database access is temporarily unavailable.' });
+      }
+      return res.status(unavailable ? 503 : 401).json({ error: unavailable ? 'Server configuration is incomplete.' : 'Your session could not be verified. Please sign in again.' });
     }
   };
 
@@ -158,7 +177,7 @@ async function startServer() {
       const services = getAdminServices();
       try {
         await services.auth.getUserByEmail(email);
-        return res.status(409).json({ error: 'A Firebase account already exists for this email address.' });
+        return res.status(409).json({ error: 'An account already exists for this email address.' });
       } catch (lookupError) {
         if (lookupError?.code !== 'auth/user-not-found') throw lookupError;
       }
@@ -166,7 +185,7 @@ async function startServer() {
       const temporaryPassword = randomBytes(48).toString('base64url');
       const invitedUser = await services.auth.createUser({ email, displayName: name, password: temporaryPassword, emailVerified: false, disabled: false });
       createdUid = invitedUser.uid;
-      const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || 'https://sohibulminsorclassic.com/admin/login';
+      const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || 'https://sohibulminsorclassic.com/smc-dashboard';
       const setupLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
 
       const profileRef = ctx.db.collection('users').doc();
@@ -197,7 +216,7 @@ async function startServer() {
       if (createdUid) {
         try { await getAdminServices().auth.deleteUser(createdUid); } catch (cleanupError) { console.error('Could not roll back invited Firebase account:', cleanupError); }
       }
-      if (error?.code === 'auth/email-already-exists') return res.status(409).json({ error: 'A Firebase account already exists for this email address.' });
+      if (error?.code === 'auth/email-already-exists') return res.status(409).json({ error: 'An account already exists for this email address.' });
       console.error('Administrator invitation failed:', error);
       return res.status(500).json({ error: 'Could not create the administrator invitation. No invitation email was sent.' });
     }
@@ -790,7 +809,7 @@ const generateEmailTemplate = (title, contentHtml) => {
 
     } catch (error: any) {
       console.error('Function error:', error);
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Request could not be completed. Please try again.' });
     }
   });
 
@@ -798,9 +817,10 @@ const generateEmailTemplate = (title, contentHtml) => {
   // Global error handler for API routes
   app.use('/api', (err, req, res, next) => {
     console.error('API Error:', err);
-    res.status(err.status || 500).json({
+    const status = err.status || 500;
+    res.status(status).json({
       success: false,
-      error: err.message || 'Internal Server Error'
+      error: status >= 500 ? 'Internal Server Error' : (err.message || 'Request failed')
     });
   });
 

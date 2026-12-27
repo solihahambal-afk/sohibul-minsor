@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import toast, { Toaster } from 'react-hot-toast';
 import { auth } from '../lib/firebase';
 import { confirmPasswordReset, verifyPasswordResetCode } from 'firebase/auth';
+import { getFriendlyAuthError } from '../lib/authErrors';
 
 export default function ResetPassword() {
   const [password, setPassword] = useState('');
@@ -70,7 +71,7 @@ export default function ResetPassword() {
       
     } catch (error: any) {
       console.error('Password reset error:', error);
-      toast.error(error.message || 'Failed to update password. Your link may have expired.');
+      toast.error(getFriendlyAuthError(error, 'Failed to update password. Your link may have expired.'));
     } finally {
       setIsLoading(false);
     }

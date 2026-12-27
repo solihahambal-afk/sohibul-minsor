@@ -25,6 +25,8 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
         if (!response.ok) {
+          const payload = await response.json().catch(() => ({}));
+          if (payload?.error) sessionStorage.setItem('adminAuthError', payload.error);
           await signOut(auth);
           setUser(null);
           return;
@@ -39,6 +41,8 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!sessionResponse.ok) {
+          const payload = await sessionResponse.json().catch(() => ({}));
+          if (payload?.error) sessionStorage.setItem('adminAuthError', payload.error);
           await signOut(auth);
           setUser(null);
           return;
@@ -47,8 +51,10 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
       // A Firebase account alone must never grant admin access. The owner provisions profiles.
       const role = profile?.role; // Missing roles are denied; never infer administrator access.
       if(error||!profile||profile.status==='suspended'||profile.invitationStatus==='pending'||!['Admin','Super Admin'].includes(role)){
+        sessionStorage.setItem('adminAuthError', 'Your account is not authorised to access the admin portal.');
         await signOut(auth); setUser(null); return;
       }
+      sessionStorage.removeItem('adminAuthError');
       setUser({
         id:firebaseUser.uid,email:firebaseUser.email||profile.email||'',
         name:profile.name||profile.full_name||firebaseUser.email?.split('@')[0]||'Admin User',

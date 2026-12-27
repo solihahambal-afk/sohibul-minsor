@@ -1,16 +1,26 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Lock, Mail, ArrowRight, ShieldCheck } from 'lucide-react';
+import { Lock, Mail, ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import toast, { Toaster } from 'react-hot-toast';
 import { auth } from '../../lib/firebase';
 import { signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
+import { getFriendlyAuthError } from '../../lib/authErrors';
 
 export default function AdminLogin() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [authBannerError, setAuthBannerError] = useState('');
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const storedError = sessionStorage.getItem('adminAuthError');
+    if (storedError) {
+      setAuthBannerError(storedError);
+      sessionStorage.removeItem('adminAuthError');
+    }
+  }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,7 +34,7 @@ export default function AdminLogin() {
       }
     } catch (error: any) {
       console.error('Login error:', error);
-      toast.error(error.message || 'Failed to login');
+      toast.error(getFriendlyAuthError(error, 'Failed to sign in. Please try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -41,7 +51,7 @@ export default function AdminLogin() {
       await sendPasswordResetEmail(auth, email);
       toast.success('Password reset email sent');
     } catch (error: any) {
-      toast.error(error.message || 'Failed to send reset email');
+      toast.error(getFriendlyAuthError(error, 'Failed to send reset email. Please try again.'));
     }
   };
 
@@ -74,6 +84,11 @@ export default function AdminLogin() {
         className="mt-8 sm:mx-auto sm:w-full sm:max-w-md relative z-10"
       >
         <div className="bg-white dark:bg-gray-800 py-8 px-4 shadow-2xl sm:rounded-2xl sm:px-10 border border-gray-100 dark:border-gray-700">
+          {authBannerError && (
+            <div role="alert" className="mb-6 rounded-xl border border-red-200 bg-red-50 dark:bg-red-900/20 dark:border-red-800 px-4 py-3 text-sm text-red-700 dark:text-red-300">
+              {authBannerError}
+            </div>
+          )}
           <form className="space-y-6" onSubmit={handleLogin}>
             <div>
               <label htmlFor="email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">

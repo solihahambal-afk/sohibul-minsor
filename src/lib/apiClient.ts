@@ -78,7 +78,7 @@ export class ApiMockBuilder {
           retries++;
           if (retries >= maxRetries) throw error;
           const delay = Math.pow(2, retries) * 1000 + Math.random() * 1000;
-          console.warn(`Firestore connection failed. Retrying in ${Math.round(delay)}ms...`);
+          console.warn(`Database connection failed. Retrying in ${Math.round(delay)}ms...`);
           await new Promise(resolve => setTimeout(resolve, delay));
         } else {
           throw error;
@@ -125,8 +125,10 @@ export class ApiMockBuilder {
           const toInsert = Array.isArray(this.payload) ? this.payload : [this.payload];
           const rows = [];
           for (const item of toInsert) {
-            const docRef = doc(colRef);
-            const data = { ...item, created_at: new Date().toISOString() };
+            const docRef = item?.id && this.tableName !== 'users'
+              ? doc(colRef, String(item.id))
+              : doc(colRef);
+            const data = { ...item, created_at: item?.created_at || new Date().toISOString() };
             await setDoc(docRef, data);
             rows.push({ id: docRef.id, ...data });
           }
@@ -170,7 +172,7 @@ export class ApiMockBuilder {
       });
       return { data: result, error: null };
     } catch (error) {
-      console.error('Firebase Client SDK Error:', error);
+      console.error('Database request error:', error);
       return { data: null, error };
     }
   }

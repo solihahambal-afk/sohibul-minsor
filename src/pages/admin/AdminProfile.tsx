@@ -6,6 +6,7 @@ import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import { apiClient, hasApiConfig } from '../../lib/apiClient';
 import { auth } from '../../lib/firebase';
 import { updatePassword, updateEmail } from 'firebase/auth';
+import { getFriendlyAuthError } from '../../lib/authErrors';
 
 export default function AdminProfile() {
   const { user, checkAuth } = useAdminAuth();
@@ -51,6 +52,7 @@ export default function AdminProfile() {
       }
       
       const { error } = await apiClient.from('users').update({
+        name: formData.name,
         full_name: formData.name,
         avatar_url: formData.avatarUrl,
         email: formData.email,
@@ -62,7 +64,7 @@ export default function AdminProfile() {
       toast.success('Profile updated successfully');
     } catch (err: any) {
       console.error('Error updating profile:', err);
-      toast.error(err.message || 'Failed to update profile');
+      toast.error(getFriendlyAuthError(err, 'Failed to update profile'));
     }
   };
 
@@ -101,7 +103,7 @@ export default function AdminProfile() {
       }
     } catch (err: any) {
       console.error('Error updating password:', err);
-      toast.error(err.message || 'Failed to update password');
+      toast.error(getFriendlyAuthError(err, 'Failed to update password'));
     }
   };
 
