@@ -16,7 +16,7 @@ export default function AdminCustomers() {
   const [customerForm, setCustomerForm] = useState({ name: '', phone: '', email: '' });
   const [applicationForm, setApplicationForm] = useState({ customerId: '', serviceName: '' });
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [credentials, setCredentials] = useState<{ trackingRef: string; trackingPin: string } | null>(null);
+  const [trackingCode, setTrackingCode] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -42,8 +42,8 @@ export default function AdminCustomers() {
   const createApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const result = await adminRequest<{trackingRef:string;trackingPin:string}>('/api/admin/applications', 'POST', applicationForm);
-      setCredentials(result); setApplicationForm(v => ({...v,serviceName:''}));
+      const result = await adminRequest<{trackingRef:string}>('/api/admin/applications', 'POST', applicationForm);
+      setTrackingCode(result.trackingRef); setApplicationForm(v => ({...v,serviceName:''}));
       toast.success('Service application created.'); await load(); setTab('applications');
     } catch (e: any) { toast.error(e.message || 'Could not create application.'); }
   };
@@ -71,13 +71,11 @@ export default function AdminCustomers() {
       <button onClick={()=>setTab('applications')} className={`px-4 py-2 rounded-xl font-semibold ${tab==='applications'?'bg-primary-900 text-white':'bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'}`}><ClipboardList className="inline mr-2" size={17}/>Applications</button>
       <button onClick={()=>setTab('customers')} className={`px-4 py-2 rounded-xl font-semibold ${tab==='customers'?'bg-primary-900 text-white':'bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300'}`}><Users className="inline mr-2" size={17}/>Customers</button>
     </div>
-    {credentials && <div className="rounded-2xl border border-green-200 bg-green-50 dark:bg-green-900/20 dark:border-green-800 p-5 space-y-2">
+    {trackingCode && <div className="rounded-2xl border border-green-200 bg-green-50 dark:bg-green-900/20 dark:border-green-800 p-5 space-y-2">
       <div className="flex items-center gap-2 font-bold text-green-800 dark:text-green-300"><CheckCircle2 size={19}/> Application created</div>
-      <p className="text-sm text-green-800 dark:text-green-200">Share both details privately. The PIN is displayed only once.</p>
-      <div className="grid sm:grid-cols-2 gap-3">
-        <div className="bg-white/80 dark:bg-gray-900/50 rounded-xl p-3"><span className="block text-xs text-gray-500">Tracking reference</span><strong>{credentials.trackingRef}</strong><button onClick={()=>copy(credentials.trackingRef)} className="ml-2 text-gold-700"><Copy size={14} className="inline"/> Copy</button></div>
-        <div className="bg-white/80 dark:bg-gray-900/50 rounded-xl p-3"><span className="block text-xs text-gray-500">Private PIN</span><strong className="tracking-widest">{credentials.trackingPin}</strong><button onClick={()=>copy(credentials.trackingPin)} className="ml-2 text-gold-700"><Copy size={14} className="inline"/> Copy</button></div>
-      </div><button onClick={()=>setCredentials(null)} className="text-sm underline text-green-800 dark:text-green-200">Close</button>
+      <p className="text-sm text-green-800 dark:text-green-200">Share this single tracking code with the customer. It will not be shown again.</p>
+      <div className="bg-white/80 dark:bg-gray-900/50 rounded-xl p-4"><span className="block text-xs text-gray-500">Tracking code</span><strong className="text-xl font-mono tracking-widest">{trackingCode}</strong><button onClick={()=>copy(trackingCode)} className="ml-3 text-gold-700"><Copy size={14} className="inline"/> Copy</button></div>
+      <button onClick={()=>setTrackingCode(null)} className="text-sm underline text-green-800 dark:text-green-200">Close</button>
     </div>}
     <div className="grid lg:grid-cols-3 gap-5">
       <form onSubmit={saveCustomer} className="bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-2xl p-5 space-y-3">
@@ -91,7 +89,7 @@ export default function AdminCustomers() {
         <h2 className="font-bold text-primary-900 dark:text-white flex items-center gap-2"><ClipboardList size={18}/> Open a service application</h2>
         <select required value={applicationForm.customerId} onChange={e=>setApplicationForm({...applicationForm,customerId:e.target.value})} className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2.5 text-sm text-primary-900 dark:text-white"><option value="">Select customer</option>{customers.map(c=><option key={c.id} value={c.id}>{c.name} — {c.customerCode}</option>)}</select>
         <input required value={applicationForm.serviceName} onChange={e=>setApplicationForm({...applicationForm,serviceName:e.target.value})} placeholder="Service (e.g. Umrah, visa processing, flight booking)" className="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2 text-sm text-primary-900 dark:text-white"/>
-        <button disabled={!customers.length} className="bg-primary-900 text-white font-bold rounded-xl px-5 py-2.5 disabled:opacity-50">Create tracking reference</button>
+        <button disabled={!customers.length} className="bg-primary-900 text-white font-bold rounded-xl px-5 py-2.5 disabled:opacity-50">Create tracking code</button>
         {!customers.length && <p className="text-xs text-amber-700">Register a customer first.</p>}
       </form>
     </div>
