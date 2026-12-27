@@ -7,7 +7,7 @@ import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initia
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
 
-import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 
 declare global {
   namespace Express {
@@ -97,6 +97,8 @@ async function startServer() {
   const statuses = ['Received', 'Under Review', 'Processing', 'Awaiting Documents', 'Approved', 'Successful', 'Rejected', 'Cancelled'];
   const toIso = (value) => value?.toDate ? value.toDate().toISOString() : (value ? new Date(value).toISOString() : null);
   const makeReference = (prefix, bytes = 6) => prefix + '-' + new Date().getFullYear() + '-' + randomBytes(bytes).toString('hex').toUpperCase();
+  const trackingAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const makeTrackingCode = () => 'SMC-' + Array.from({ length: 5 }, () => trackingAlphabet[randomInt(0, trackingAlphabet.length)]).join('');
 
   // Invited administrators can activate their own pending profile only after
   // authenticating with the password they set through the private reset link.
@@ -284,17 +286,22 @@ async function startServer() {
       const customer = await ctx.db.collection('customers').doc(customerId).get();
       if (!customer.exists) return res.status(404).json({ error: 'Customer record not found.' });
       const ref = ctx.db.collection('service_applications').doc();
-      const trackingRef = makeReference('SMC', 7);
-      const trackingPin = String(randomInt(10000000, 100000000));
-      const salt = randomBytes(16).toString('hex');
-      const pinHash = scryptSync(trackingPin, salt, 64).toString('hex');
+      const applications = ctx.db.collection('service_applications');
+      let trackingRef = '';
+      // Five random characters from a 32-character alphabet; verify uniqueness before issuing.
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const candidate = makeTrackingCode();
+        const duplicate = await applications.where('trackingRef', '==', candidate).limit(1).get();
+        if (duplicate.empty) { trackingRef = candidate; break; }
+      }
+      if (!trackingRef) return res.status(503).json({ error: 'Could not generate a unique tracking code. Please try again.' });
       const note = 'We have received your application.';
       const historyRef = ctx.db.collection('service_history').doc();
       const batch = ctx.db.batch();
-      batch.set(ref, { trackingRef, customerId, serviceName, status: 'Received', customerVisibleNote: note, trackingPinSalt: salt, trackingPinHash: pinHash, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), createdBy: ctx.uid });
+      batch.set(ref, { trackingRef, customerId, serviceName, status: 'Received', customerVisibleNote: note, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), createdBy: ctx.uid });
       batch.set(historyRef, { applicationId: ref.id, status: 'Received', customerVisibleNote: note, internalNote: '', createdBy: ctx.uid, createdAt: FieldValue.serverTimestamp() });
       await batch.commit();
-      return res.status(201).json({ id: ref.id, trackingRef, trackingPin });
+      return res.status(201).json({ id: ref.id, trackingRef });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not create the service application.' }); }
   });
 
@@ -461,16 +468,12 @@ async function startServer() {
       if (!attempt || attempt.resetAt <= now) trackingAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
       else trackingAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
       const reference = String(req.body.reference || '').trim().toUpperCase();
-      const pin = String(req.body.pin || '').trim();
-      if (!reference || !/^\d{8}$/.test(pin)) return res.status(400).json({ error: 'Enter your tracking reference and 8-digit PIN.' });
+      if (!/^SMC-[A-HJ-NP-Z2-9]{5}$/.test(reference)) return res.status(400).json({ error: 'Enter your 5-character SMC tracking code.' });
       const db = getAdminServices().db;
       const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
       const application = matches.docs[0];
-      if (!application) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      if (!application) return res.status(404).json({ error: 'We could not find an application with that tracking code. Check the code and try again.' });
       const data = application.data();
-      const supplied = scryptSync(pin, data.trackingPinSalt, 64);
-      const expected = Buffer.from(data.trackingPinHash, 'hex');
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
       const customer = await db.collection('customers').doc(data.customerId).get();
       const displayName = String(customer.data()?.name || 'Customer').trim();
       const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).get();
@@ -503,21 +506,17 @@ async function startServer() {
       else reviewAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
 
       const reference = String(req.body.reference || '').trim().toUpperCase();
-      const pin = String(req.body.pin || '').trim();
       const rating = Number(req.body.rating);
       const testimonial = String(req.body.testimonial || '').trim();
-      if (!reference || !/^\d{8}$/.test(pin)) return res.status(400).json({ error: 'Enter your tracking reference and 8-digit PIN.' });
+      if (!/^SMC-[A-HJ-NP-Z2-9]{5}$/.test(reference)) return res.status(400).json({ error: 'Enter your 5-character SMC tracking code.' });
       if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'Choose a rating from 1 to 5 stars.' });
       if (testimonial.length < 10 || testimonial.length > 1500) return res.status(400).json({ error: 'Your review must be between 10 and 1,500 characters.' });
 
       const db = getAdminServices().db;
       const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
       const application = matches.docs[0];
-      if (!application) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
+      if (!application) return res.status(404).json({ error: 'We could not find an application with that tracking code. Check the code and try again.' });
       const data = application.data();
-      const supplied = scryptSync(pin, data.trackingPinSalt, 64);
-      const expected = Buffer.from(data.trackingPinHash, 'hex');
-      if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return res.status(404).json({ error: 'We could not verify those details. Check your reference and PIN.' });
       if (data.status !== 'Successful') return res.status(403).json({ error: 'You can submit a testimonial after your service has been marked Successful.' });
 
       const customer = await db.collection('customers').doc(data.customerId).get();

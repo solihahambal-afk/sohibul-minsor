@@ -14,21 +14,21 @@ export async function adminRequest<T = any>(path: string, method = 'GET', body?:
   return payload as T;
 }
 
-export async function trackService(reference: string, pin: string) {
+export async function trackService(reference: string) {
   const response = await fetch('/api/public/track', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reference, pin }),
+    body: JSON.stringify({ reference }),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || 'We could not verify those details.');
   return payload;
 }
 
-export async function submitCustomerReview(reference: string, pin: string, rating: number, testimonial: string) {
+export async function submitCustomerReview(reference: string, rating: number, testimonial: string) {
   const response = await fetch('/api/public/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reference, pin, rating, testimonial }),
+    body: JSON.stringify({ reference, rating, testimonial }),
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || 'Your review could not be submitted.');
