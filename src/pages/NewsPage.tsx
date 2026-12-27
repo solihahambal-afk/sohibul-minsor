@@ -105,16 +105,17 @@ export default function NewsPage() {
     });
 
     realTestimonials.forEach(t => {
+      const authorName = t.author || t.name || 'Verified Client';
       allPosts.push({
         id: t.id,
-        title: `Success Story: ${t.name}`,
-        slug: '#',
-        shortDescription: t.quote || '',
-        fullContent: t.content || '',
+        title: `Success Story: ${authorName}`,
+        slug: '/',
+        shortDescription: t.content || t.quote || '',
+        fullContent: t.content || t.quote || '',
         category: 'Success Stories',
-        datePublished: t.created_at || new Date().toISOString(),
-        author: t.name,
-        featuredImage: t.image || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?ixlib=rb-1.2.1&auto=format&fit=crop&w=1200&q=80',
+        datePublished: t.created_at || t.createdAt || new Date().toISOString(),
+        author: authorName,
+        featuredImage: t.avatarUrl || t.image || 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?ixlib=rb-1.2.1&auto=format&fit=crop&w=1200&q=80',
         status: 'Published'
       });
     });
@@ -183,6 +184,12 @@ export default function NewsPage() {
     }
     const contentPreview = (post.fullContent || '').substring(0, 150);
     return contentPreview.length >= 150 ? contentPreview + '...' : contentPreview;
+  };
+
+  const getPostHref = (post: NewsPost) => {
+    if (!post.slug || post.slug === '#') return '/';
+    if (post.slug.startsWith('/')) return post.slug;
+    return `/news/${post.slug}`;
   };
 
   return (
@@ -272,7 +279,7 @@ export default function NewsPage() {
                       ? featuredNews.shortDescription 
                       : ((featuredNews.fullContent || '').length > 300 ? (featuredNews.fullContent || '').substring(0, 300) + '...' : (featuredNews.fullContent || ''))}
                   </p>
-                  <Link to={`/news/${featuredNews.slug}`} className="inline-flex items-center text-primary-700 font-bold hover:text-gold-600 transition-colors mt-auto">
+                  <Link to={getPostHref(featuredNews)} className="inline-flex items-center text-primary-700 font-bold hover:text-gold-600 transition-colors mt-auto">
                     Read Full Story <ArrowRight size={18} className="ml-2 transform group-hover:translate-x-1 transition-transform" />
                   </Link>
                 </div>
@@ -323,7 +330,7 @@ export default function NewsPage() {
                         <p className="text-gray-600 text-sm mb-6 line-clamp-3">
                           {getPreviewText(post)}
                         </p>
-                        <Link to={`/news/${post.slug}`} className="mt-auto inline-flex items-center text-sm font-bold text-primary-700 hover:text-gold-600 transition-colors">
+                        <Link to={getPostHref(post)} className="mt-auto inline-flex items-center text-sm font-bold text-primary-700 hover:text-gold-600 transition-colors">
                           Read More <ChevronRight size={16} className="ml-1 transform group-hover:translate-x-1 transition-transform" />
                         </Link>
                       </div>
@@ -422,7 +429,7 @@ export default function NewsPage() {
               </h3>
               <div className="space-y-4">
                 {newsPosts.filter(n => n.category === 'Announcements').slice(0, 3).map(post => (
-                  <Link to={`/news/${post.slug}`} key={post.id} className="flex space-x-3 group">
+                  <Link to={getPostHref(post)} key={post.id} className="flex space-x-3 group">
                     <img 
                       src={post.featuredImage || 'https://images.unsplash.com/photo-1585829365295-ab7cd400c167?auto=format&fit=crop&q=80&w=800'} 
                       alt="" 

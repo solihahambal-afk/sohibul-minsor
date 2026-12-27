@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Activity, Database, Cloud, Mail, Globe, Server, Shield, CheckCircle, XCircle, AlertTriangle, RefreshCw } from 'lucide-react';
 import { auth, db } from '../../lib/firebase';
-import { collection, limit, query, getDocs } from 'firebase/firestore';
+import { collection, limit, query, getDocs, where } from 'firebase/firestore';
 import { apiClient } from '../../lib/apiClient';
 
 interface ServiceStatus {
@@ -50,7 +50,9 @@ export default function AdminHealth() {
 
     // Check Firestore
     try {
-      const q = query(collection(db, 'users'), limit(1));
+      const q = auth.currentUser
+        ? query(collection(db, 'users'), where('id', '==', auth.currentUser.uid), limit(1))
+        : query(collection(db, 'services'), where('status', '==', 'Active'), limit(1));
       await getDocs(q);
       newServices.firestore = { ...services.firestore, status: 'healthy', message: 'Connected to Cloud Firestore' };
     } catch (err: any) {

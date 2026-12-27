@@ -12,48 +12,39 @@ export default function Footer() {
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email) return;
-    
-    const emailToSubscribe = email;
+
+    const emailToSubscribe = email.trim().toLowerCase();
     setIsSubscribing(true);
-    
+
     try {
-      const { data: existingSubscribers } = await apiClient.from('subscribers').select('email').eq('email', emailToSubscribe).limit(1);
-      
-      if (existingSubscribers && existingSubscribers.length > 0) {
+      const response = await fetch('/api/public/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: emailToSubscribe }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || 'Failed to subscribe. Please try again.');
+      }
+
+      if (result.alreadySubscribed) {
         toast.error('Thank you, you have subscribed before');
-        setIsSubscribing(false);
         return;
       }
-      
-      const { error } = await apiClient.from('subscribers').insert([
-        { 
-          email: emailToSubscribe, 
-          status: 'Active'
+
+      toast.success('Subscription successful.');
+      setEmail('');
+      apiClient.functions.invoke("send-mail", {
+        body: {
+          type: "welcome",
+          payload: { email: emailToSubscribe }
         }
-      ]);
-      
-      if (error) {
-        if (error.code === '23505' || error.message?.includes('unique') || error.message?.includes('already exists')) {
-          toast.error('Thank you, you have subscribed before');
-        } else {
-           console.error('Subscription error:', error);
-           toast.error('Failed to subscribe. Please try again.');
-        }
-      } else {
-        toast.success('Subscription successful.');
-        setEmail('');
-        apiClient.functions.invoke("send-mail", {
-          body: {
-            type: "welcome",
-            payload: { email: emailToSubscribe }
-          }
-        }).catch(emailErr => {
-          console.error('Welcome email error:', emailErr);
-        });
-      }
+      }).catch(emailErr => {
+        console.error('Welcome email error:', emailErr);
+      });
     } catch (error: any) {
       console.error('Subscription error:', error);
-      toast.error('Failed to subscribe. Please try again.');
+      toast.error(getErrorMessage(error, 'Failed to subscribe. Please try again.'));
     } finally {
       setIsSubscribing(false);
     }
@@ -122,6 +113,7 @@ export default function Footer() {
               <li><Link to="/hajj-umrah" className="hover:text-gold-500 transition-colors">Hajj & Umrah Packages</Link></li>
               <li><Link to="/scholarships" className="hover:text-gold-500 transition-colors">Scholarship Programs</Link></li>
               <li><Link to="/news" className="hover:text-gold-500 transition-colors">News & Updates</Link></li>
+              <li><Link to="/track-application" className="hover:text-gold-500 transition-colors">Track Application</Link></li>
               <li><Link to="/contact" className="hover:text-gold-500 transition-colors">Contact Support</Link></li>
             </ul>
           </div>

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { 
   FileText, 
   Briefcase, 
@@ -55,6 +55,7 @@ const QuickActionButton = ({ icon: Icon, label, onClick }: any) => (
 
 export default function AdminDashboard() {
   const { user } = useAdminAuth();
+  const navigate = useNavigate();
   const [currentTime, setCurrentTime] = useState(new Date());
   const [counts, setCounts] = useState({
     news: 0,
@@ -152,11 +153,11 @@ export default function AdminDashboard() {
         animate={{ opacity: 1, y: 0 }}
         className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4"
       >
-        <QuickActionButton icon={FileText} label="Add News" />
-        <QuickActionButton icon={Briefcase} label="Add Service" />
-        <QuickActionButton icon={Compass} label="Add Hajj Pkg" />
-        <QuickActionButton icon={GraduationCap} label="Add Scholarship" />
-        <QuickActionButton icon={MessageSquare} label="Add Testimonial" />
+        <QuickActionButton icon={FileText} label="Add News" onClick={() => navigate('/admin/news')} />
+        <QuickActionButton icon={Briefcase} label="Add Service" onClick={() => navigate('/admin/services')} />
+        <QuickActionButton icon={Compass} label="Add Hajj Pkg" onClick={() => navigate('/admin/hajj-umrah')} />
+        <QuickActionButton icon={GraduationCap} label="Add Scholarship" onClick={() => navigate('/admin/scholarships')} />
+        <QuickActionButton icon={MessageSquare} label="Add Testimonial" onClick={() => navigate('/admin/testimonials')} />
       </motion.div>
 
       {/* Stats Grid */}
@@ -179,9 +180,9 @@ export default function AdminDashboard() {
               <h2 className="text-lg font-bold text-primary-900 dark:text-white">Recent Contact Messages</h2>
               <p className="text-sm text-gray-500 dark:text-gray-400">Latest inquiries</p>
             </div>
-            <button className="text-sm font-medium text-gold-600 hover:text-gold-700 flex items-center">
+            <Link to="/admin/messages" className="text-sm font-medium text-gold-600 hover:text-gold-700 flex items-center">
               View All <ArrowRight size={16} className="ml-1" />
-            </button>
+            </Link>
           </div>
           <div className="flex-1 overflow-x-auto">
             <table className="w-full text-left">
@@ -225,7 +226,12 @@ export default function AdminDashboard() {
                       </span>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                      <button className="text-primary-600 hover:text-gold-600 bg-primary-50 dark:bg-gray-700 p-2 rounded-lg transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => navigate('/admin/messages')}
+                        aria-label={`View message from ${msg.name}`}
+                        className="text-primary-600 hover:text-gold-600 bg-primary-50 dark:bg-gray-700 p-2 rounded-lg transition-colors"
+                      >
                         <Eye size={16} />
                       </button>
                     </td>

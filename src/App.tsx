@@ -58,6 +58,7 @@ export default function App() {
           </Route>
 
           <Route path="/smc-dashboard" element={<AdminLogin />} />
+          <Route path="/admin/login" element={<Navigate to="/smc-dashboard" replace />} />
           <Route path="/reset-password" element={<ResetPassword />} />
 
           <Route path="/admin" element={<AdminLayout />}>
