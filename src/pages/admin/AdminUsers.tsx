@@ -1,20 +1,23 @@
 import React, { useState, useEffect } from 'react';
-import { apiClient } from '../../lib/apiClient';
-import { Toaster, toast } from 'react-hot-toast';
-import { UserCircle, Shield, ShieldAlert, Trash2 } from 'lucide-react';
+import { toast } from 'react-hot-toast';
+import { UserCircle, Shield, ShieldAlert, Copy, UserPlus } from 'lucide-react';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
+import { adminRequest } from '../../lib/customerApi';
 
 export default function AdminUsers() {
   const { user } = useAdminAuth();
   const [users, setUsers] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [inviteName, setInviteName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [isInviting, setIsInviting] = useState(false);
+  const [setupLink, setSetupLink] = useState('');
 
   const fetchUsers = async () => {
     setIsLoading(true);
     try {
-      const { data, error } = await apiClient.from('users').select('*');
-      if (error) throw error;
-      setUsers(data || []);
+      const result = await adminRequest<{ users: any[] }>('/api/admin/users');
+      setUsers(result.users || []);
     } catch (error) {
       console.error('Error fetching users:', error);
       toast.error('Failed to load users');
@@ -26,6 +29,38 @@ export default function AdminUsers() {
   useEffect(() => {
     fetchUsers();
   }, []);
+  const handleInvite = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (user?.role !== 'Super Admin') return;
+    setIsInviting(true);
+    setSetupLink('');
+    try {
+      const result = await adminRequest<{ setupLink: string; email: string }>('/api/admin/users/invite', 'POST', {
+        name: inviteName.trim(),
+        email: inviteEmail.trim(),
+      });
+      setSetupLink(result.setupLink);
+      setInviteName('');
+      setInviteEmail('');
+      toast.success('Admin account created. Copy the setup link and share it securely.');
+      await fetchUsers();
+    } catch (error) {
+      console.error('Error inviting administrator:', error);
+      toast.error(error instanceof Error ? error.message : 'Could not create invitation');
+    } finally {
+      setIsInviting(false);
+    }
+  };
+
+  const copySetupLink = async () => {
+    try {
+      await navigator.clipboard.writeText(setupLink);
+      toast.success('Setup link copied');
+    } catch {
+      toast.error('Could not copy the link. Select and copy it manually.');
+    }
+  };
+
 
   const handleRoleChange = async (userId: string, currentRole: string) => {
     if (userId === user?.id) {
@@ -36,8 +71,7 @@ export default function AdminUsers() {
     const newRole = currentRole === 'Super Admin' ? 'Admin' : 'Super Admin';
     
     try {
-      const { error } = await apiClient.from('users').update({ role: newRole }).eq('id', userId);
-      if (error) throw error;
+      await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/role`, 'PATCH', { role: newRole });
       toast.success(`Role updated to ${newRole}`);
       fetchUsers();
     } catch (error) {
@@ -59,6 +93,33 @@ export default function AdminUsers() {
       <div className="flex justify-between items-center">
         <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Admin Users</h2>
       </div>
+      {user?.role === 'Super Admin' && (
+        <section className="bg-white dark:bg-gray-800 shadow rounded-lg border border-gray-200 dark:border-gray-700 p-5 space-y-4">
+          <div>
+            <h3 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2"><UserPlus className="w-5 h-5" /> Invite an administrator</h3>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">New invitations are always assigned the Admin role. This action cannot create a Super Admin.</p>
+          </div>
+          <form onSubmit={handleInvite} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <input value={inviteName} onChange={(event) => setInviteName(event.target.value)} required minLength={2} maxLength={120} placeholder="Full name" className="rounded-md border border-gray-300 dark:border-gray-600 bg-transparent px-3 py-2 text-sm text-gray-900 dark:text-white" />
+            <input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required maxLength={160} placeholder="Email address" className="rounded-md border border-gray-300 dark:border-gray-600 bg-transparent px-3 py-2 text-sm text-gray-900 dark:text-white" />
+            <button type="submit" disabled={isInviting} className="inline-flex items-center justify-center gap-2 rounded-md bg-gold-600 px-4 py-2 text-sm font-semibold text-white hover:bg-gold-700 disabled:opacity-50">
+              <UserPlus className="w-4 h-4" /> {isInviting ? 'Creating...' : 'Create Admin Invitation'}
+            </button>
+          </form>
+          {setupLink && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 space-y-2">
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">Setup link created — it has not been emailed.</p>
+              <p className="text-xs text-amber-800 dark:text-amber-300">Share this link privately with the invited person. It allows them to set their password.</p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input readOnly value={setupLink} className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-3 py-2 text-xs text-gray-700" />
+                <button type="button" onClick={copySetupLink} className="inline-flex items-center justify-center gap-2 rounded-md border border-amber-400 px-3 py-2 text-sm font-medium text-amber-900 dark:text-amber-200">
+                  <Copy className="w-4 h-4" /> Copy link
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700">
         <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
@@ -99,16 +160,16 @@ export default function AdminUsers() {
                       : 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
                   }`}>
                     {u.role === 'Super Admin' ? <ShieldAlert className="w-3 h-3 mr-1" /> : <Shield className="w-3 h-3 mr-1" />}
-                    {u.role || 'Admin'}
+                    {u.role || 'Unassigned'}
                   </span>
                 </td>
                 <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                   <button
                     onClick={() => handleRoleChange(u.id, u.role)}
-                    disabled={u.id === user?.id}
+                    disabled={u.id === user?.id || user?.role !== 'Super Admin' || !['Admin', 'Super Admin'].includes(u.role)}
                     className="text-gold-600 hover:text-gold-700 dark:text-gold-500 dark:hover:text-gold-400 font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Toggle Role
+                    Change Role
                   </button>
                 </td>
               </tr>
