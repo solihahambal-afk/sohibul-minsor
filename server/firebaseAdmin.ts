@@ -33,12 +33,18 @@ export class FirebaseAdminConfigError extends Error {
 }
 
 export function loadFirebaseConfig(cwd: string = process.cwd()): FirebaseAppletConfig {
-  const configPath = path.join(cwd, 'firebase-applet-config.json');
-  try {
-    return JSON.parse(readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
-  } catch {
-    return {};
+  const candidates = [path.join(cwd, 'firebase-applet-config.json')];
+  if (typeof __dirname !== 'undefined') {
+    candidates.push(path.resolve(__dirname, '..', 'firebase-applet-config.json'));
   }
+  for (const configPath of candidates) {
+    try {
+      return JSON.parse(readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
+    } catch {
+      // Try next candidate path.
+    }
+  }
+  return {};
 }
 
 /**

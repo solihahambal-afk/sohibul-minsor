@@ -1,4 +1,4 @@
-import { createApiApp } from '../server';
+import { createApiApp } from '../server/apiApp.js';
 
 const app = createApiApp();
 

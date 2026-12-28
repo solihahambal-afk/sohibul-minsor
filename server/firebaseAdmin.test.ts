@@ -8,7 +8,7 @@ import {
   getOrInitializeAdminApp,
   loadFirebaseConfig,
   parseServiceAccountJson,
-} from './firebaseAdmin';
+} from './firebaseAdmin.js';
 
 const { privateKey: TEST_PEM_PRIVATE_KEY } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
