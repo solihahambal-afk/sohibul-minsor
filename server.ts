@@ -1,10 +1,12 @@
 import express from 'express';
-import { readFileSync } from 'node:fs';
 import path from 'path';
 import cors from 'cors';
-import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
-import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
+import { FieldValue } from 'firebase-admin/firestore';
+import {
+  FirebaseAdminConfigError,
+  getAdminServices,
+  loadFirebaseConfig,
+} from './server/firebaseAdmin';
 
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 
@@ -29,30 +31,7 @@ export function createApiApp() {
 
 
 
-  // Trusted server-side customer API using Application Default Credentials.
-  const loadFirebaseConfig = () => {
-    const configPath = path.join(process.cwd(), 'firebase-applet-config.json');
-    return JSON.parse(readFileSync(configPath, 'utf8')) as {
-      projectId?: string;
-      firestoreDatabaseId?: string;
-      apiKey?: string;
-    };
-  };
-
-  const getAdminServices = () => {
-    const firebaseConfig = loadFirebaseConfig();
-    if (!firebaseConfig.projectId) {
-      throw new Error('Firebase projectId is missing in firebase-applet-config.json.');
-    }
-    const adminApp = getAdminApps().length
-      ? getAdminApp()
-      : initializeAdminApp({ projectId: firebaseConfig.projectId });
-    const databaseId = process.env.FIRESTORE_DATABASE_ID || firebaseConfig.firestoreDatabaseId;
-    const db = databaseId && databaseId !== '(default)'
-      ? getFirebaseAdminFirestore(adminApp, databaseId)
-      : getFirebaseAdminFirestore(adminApp);
-    return { auth: getFirebaseAdminAuth(adminApp), db };
-  };
+  // Trusted server-side customer API initialized via ./server/firebaseAdmin.
 
   const requireAdmin = async (req, res, next) => {
     try {
@@ -82,10 +61,13 @@ export function createApiApp() {
       req.adminContext = { uid: decoded.uid, role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
       return next();
     } catch (error: any) {
-      console.error('Admin API authentication failed:', error);
+      console.error('Admin API authentication failed:', error instanceof FirebaseAdminConfigError ? error.message : error);
       const message = String(error?.message || '');
       const isPermissionDenied = error?.code === 7 || message.includes('PERMISSION_DENIED');
-      const unavailable = message.includes('missing in firebase-applet-config.json');
+      const unavailable =
+        error instanceof FirebaseAdminConfigError ||
+        error?.code === 'FIREBASE_ADMIN_CONFIG_ERROR' ||
+        message.includes('missing in firebase-applet-config.json');
       if (isPermissionDenied) {
         return res.status(503).json({ error: 'Server database access is temporarily unavailable.' });
       }
