@@ -42,12 +42,12 @@ export function loadFirebaseConfig(cwd: string = process.cwd()): FirebaseAppletC
   const candidates = [path.join(cwd, 'firebase-applet-config.json')];
   try {
     const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-    candidates.push(path.resolve(moduleDir, '..', '..', 'firebase-applet-config.json'));
+    candidates.push(path.resolve(moduleDir, '..', 'firebase-applet-config.json'));
   } catch {
     // Ignore when import.meta.url is not a file URL (e.g. CJS bundle).
   }
   if (typeof __dirname !== 'undefined') {
-    candidates.push(path.resolve(__dirname, '..', '..', 'firebase-applet-config.json'));
+    candidates.push(path.resolve(__dirname, '..', 'firebase-applet-config.json'));
   }
   for (const configPath of candidates) {
     try {

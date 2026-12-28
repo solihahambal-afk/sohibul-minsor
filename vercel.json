@@ -1,6 +1,6 @@
 {
   "functions": {
-    "api/index.ts": {
+    "api/index.js": {
       "includeFiles": "firebase-applet-config.json"
     }
   },
