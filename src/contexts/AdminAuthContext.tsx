@@ -42,7 +42,13 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
         });
         if (!sessionResponse.ok) {
           const payload = await sessionResponse.json().catch(() => ({}));
-          if (payload?.error) sessionStorage.setItem('adminAuthError', payload.error);
+          sessionStorage.setItem(
+            'adminAuthError',
+            payload?.error ||
+              (sessionResponse.status >= 500
+                ? 'The admin server is temporarily unavailable. Please try again shortly.'
+                : 'Your account is not authorised to access the admin portal.')
+          );
           await signOut(auth);
           setUser(null);
           return;
@@ -63,6 +69,7 @@ export function AdminAuthProvider({children}:{children:React.ReactNode}) {
       });
     } catch(error) {
       console.error('Could not verify administrator profile:',error);
+      sessionStorage.setItem('adminAuthError', 'Unable to verify your session right now. Please try again.');
       await signOut(auth); setUser(null);
     }
   },[]);

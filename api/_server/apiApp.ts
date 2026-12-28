@@ -7,7 +7,7 @@ import {
   loadFirebaseConfig,
 } from './firebaseAdmin.js';
 
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 
 declare global {
   namespace Express {
@@ -17,31 +17,143 @@ declare global {
   }
 }
 
-export function createApiApp() {
+export interface ApiAppDependencies {
+  getAdminServices?: typeof getAdminServices;
+  loadFirebaseConfig?: typeof loadFirebaseConfig;
+}
+
+export const TRACKING_CODE_REGEX = /^SMC-[A-HJ-NP-Z2-9]{5}$/;
+export const LEGACY_TRACKING_REF_REGEX = /^SMC-[A-Z0-9-]{4,32}$/;
+
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function isAllowedOrigin(origin: string | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!origin) return true; // Same-origin or non-browser requests
+  const normalized = origin.trim().replace(/\/+$/, '');
+  const allowed = new Set<string>([
+    'https://sohibulminsorclassic.com',
+    'https://www.sohibulminsorclassic.com',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  if (env.VERCEL_URL) {
+    allowed.add(`https://${env.VERCEL_URL.trim().replace(/^https?:\/\//, '')}`);
+  }
+  if (env.APP_URL) {
+    allowed.add(env.APP_URL.trim().replace(/\/+$/, ''));
+  }
+  if (env.ALLOWED_ORIGINS) {
+    for (const item of env.ALLOWED_ORIGINS.split(',')) {
+      const cleaned = item.trim().replace(/\/+$/, '');
+      if (cleaned) allowed.add(cleaned);
+    }
+  }
+  if (allowed.has(normalized)) return true;
+  // Allow AI Studio preview and Vercel preview deployments for this project
+  if (/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(normalized)) return true;
+  if (/^https:\/\/[a-z0-9-]+-sohibul[a-z0-9-]*\.vercel\.app$/i.test(normalized)) return true;
+  return false;
+}
+
+export function verifyLegacyPin(pin: string, pinHash: string, pinSalt: string): boolean {
+  try {
+    const cleanPin = String(pin || '').trim();
+    if (!cleanPin || !pinHash || !pinSalt) return false;
+    const expected = Buffer.from(pinHash, 'hex');
+    const derived = scryptSync(cleanPin, pinSalt, expected.length);
+    return expected.length === derived.length && timingSafeEqual(expected, derived);
+  } catch {
+    return false;
+  }
+}
+
+export function checkRateLimit(
+  store: Map<string, { count: number; resetAt: number }>,
+  key: string,
+  maxAttempts: number,
+  windowMs: number,
+  now: number = Date.now()
+): boolean {
+  if (store.size > 1000) {
+    for (const [entryKey, entry] of store.entries()) {
+      if (entry.resetAt <= now) store.delete(entryKey);
+    }
+  }
+  const attempt = store.get(key);
+  if (attempt && attempt.resetAt > now && attempt.count >= maxAttempts) {
+    return false;
+  }
+  if (!attempt || attempt.resetAt <= now) {
+    store.set(key, { count: 1, resetAt: now + windowMs });
+  } else {
+    store.set(key, { count: attempt.count + 1, resetAt: attempt.resetAt });
+  }
+  return true;
+}
+
+function resolveUserProfileDocs(docs: any[], uid: string): { primary: any | null; isSuspended: boolean } {
+  if (!docs || docs.length === 0) return { primary: null, isSuspended: false };
+  const isSuspended = docs.some((doc) => doc.data()?.status === 'suspended');
+  const exactDoc = docs.find((doc) => doc.id === uid);
+  if (exactDoc) return { primary: exactDoc.data(), isSuspended };
+  const superAdminDoc = docs.find((doc) => doc.data()?.role === 'Super Admin');
+  if (superAdminDoc) return { primary: superAdminDoc.data(), isSuspended };
+  const adminDoc = docs.find((doc) => doc.data()?.role === 'Admin');
+  return { primary: (adminDoc || docs[0]).data(), isSuspended };
+}
+
+export function createApiApp(deps: ApiAppDependencies = {}) {
+  const resolveAdminServices = deps.getAdminServices ?? getAdminServices;
+  const resolveFirebaseConfig = deps.loadFirebaseConfig ?? loadFirebaseConfig;
+
   const app = express();
+  app.set('trust proxy', 1);
 
-  app.use(cors());
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (isAllowedOrigin(origin)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
+      methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+    })
+  );
+  app.use(express.json({ limit: '5mb' }));
+  app.use(express.urlencoded({ limit: '5mb', extended: true }));
 
-  app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', database: 'Connected' });
+  app.get('/api/health', async (req, res) => {
+    try {
+      const services = resolveAdminServices();
+      await services.db.collection('settings').limit(1).get();
+      return res.status(200).json({ status: 'ok', database: 'Connected' });
+    } catch (error: any) {
+      console.error('Health check failed:', error instanceof FirebaseAdminConfigError ? error.message : error?.message || error);
+      return res.status(503).json({ status: 'degraded', database: 'Unavailable' });
+    }
   });
 
-
-
-  // Trusted server-side customer API initialized via ./server/firebaseAdmin.
+  // Trusted server-side customer API initialized via ./firebaseAdmin.
 
   const requireAdmin = async (req, res, next) => {
     try {
-      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
       if (!token) return res.status(401).json({ error: 'Please sign in to continue.' });
-      const services = getAdminServices();
+      const services = resolveAdminServices();
       const decoded = await services.auth.verifyIdToken(token);
-      const profiles = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
-      const profile = profiles.docs[0]?.data();
+      const profiles = await services.db.collection('users').where('id', '==', decoded.uid).get();
+      const { primary: profile, isSuspended } = resolveUserProfileDocs(profiles.docs, decoded.uid);
       const role = profile?.role; // Missing roles are denied; never infer administrator access.
-      if (!profile || !['Admin', 'Super Admin'].includes(role) || profile.status === 'suspended' || profile.invitationStatus === 'pending') {
+      if (!profile || !['Admin', 'Super Admin'].includes(role) || isSuspended || profile.invitationStatus === 'pending') {
         // Remove any stale browser-rule access mirror when the source profile is
         // missing, suspended, pending, or no longer has an authorised role.
         await services.db.collection('admin_access').doc(decoded.uid).delete().catch((revokeError) => {
@@ -60,7 +172,7 @@ export function createApiApp() {
       req.adminContext = { uid: decoded.uid, role, name: profile.name || profile.full_name || decoded.email || 'Administrator', db: services.db };
       return next();
     } catch (error: any) {
-      console.error('Admin API authentication failed:', error instanceof FirebaseAdminConfigError ? error.message : error);
+      console.error('Admin API authentication failed:', error instanceof FirebaseAdminConfigError ? error.message : error?.message || error);
       const message = String(error?.message || '');
       const isPermissionDenied = error?.code === 7 || message.includes('PERMISSION_DENIED');
       const unavailable =
@@ -75,7 +187,15 @@ export function createApiApp() {
   };
 
   const statuses = ['Received', 'Under Review', 'Processing', 'Awaiting Documents', 'Approved', 'Successful', 'Rejected', 'Cancelled'];
-  const toIso = (value) => value?.toDate ? value.toDate().toISOString() : (value ? new Date(value).toISOString() : null);
+  const toIso = (value: any): string | null => {
+    if (!value) return null;
+    if (typeof value?.toDate === 'function') {
+      const d = value.toDate();
+      return Number.isNaN(d?.getTime?.()) ? null : d.toISOString();
+    }
+    const d = value instanceof Date ? value : new Date(value);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
   const makeReference = (prefix, bytes = 6) => prefix + '-' + new Date().getFullYear() + '-' + randomBytes(bytes).toString('hex').toUpperCase();
   const trackingAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const makeTrackingCode = () => 'SMC-' + Array.from({ length: 5 }, () => trackingAlphabet[randomInt(0, trackingAlphabet.length)]).join('');
@@ -84,9 +204,9 @@ export function createApiApp() {
   // authenticating with the password they set through the private reset link.
   app.post('/api/admin/invitations/activate', async (req, res) => {
     try {
-      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+      const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
       if (!token) return res.status(401).json({ error: 'Please sign in to activate your invitation.' });
-      const services = getAdminServices();
+      const services = resolveAdminServices();
       const decoded = await services.auth.verifyIdToken(token);
       const email = String(decoded.email || '').trim().toLowerCase();
       if (!email) return res.status(403).json({ error: 'The signed-in account has no email address.' });
@@ -173,8 +293,9 @@ export function createApiApp() {
       const ctx = req.adminContext;
       if (ctx.role !== 'Super Admin') return res.status(403).json({ error: 'Only a Super Admin can invite administrators.' });
 
-      const email = String(req.body.email || '').trim().toLowerCase();
-      const name = String(req.body.name || '').trim();
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const email = String(body.email || '').trim().toLowerCase();
+      const name = String(body.name || '').trim();
       if (name.length < 2 || name.length > 120 || email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
         return res.status(400).json({ error: 'Enter a valid name and email address.' });
       }
@@ -184,7 +305,7 @@ export function createApiApp() {
         return res.status(409).json({ error: 'An administrator account already exists for this email address.' });
       }
 
-      const services = getAdminServices();
+      const services = resolveAdminServices();
       const temporaryPassword = randomBytes(48).toString('base64url');
       const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || 'https://sohibulminsorclassic.com/smc-dashboard';
       let setupLink: string | null = null;
@@ -211,7 +332,7 @@ export function createApiApp() {
         if (!isCrossProjectAuthError) throw adminAuthError;
 
         // Cross-project fallback using the project's public Auth REST API key.
-        const cfg = loadFirebaseConfig();
+        const cfg = resolveFirebaseConfig();
         if (!cfg.apiKey) throw adminAuthError;
 
         const signUpResp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`, {
@@ -265,7 +386,7 @@ export function createApiApp() {
       return res.status(201).json({ success: true, email, name, role: 'Admin', setupLink, emailSent });
     } catch (error: any) {
       if (createdUid && createdViaAdminAuth) {
-        try { await getAdminServices().auth.deleteUser(createdUid); } catch (cleanupError) { console.error('Could not roll back invited account:', cleanupError); }
+        try { await resolveAdminServices().auth.deleteUser(createdUid); } catch (cleanupError) { console.error('Could not roll back invited account:', cleanupError); }
       }
       if (error?.code === 'auth/email-already-exists') return res.status(409).json({ error: 'An account already exists for this email address.' });
       console.error('Administrator invitation failed:', error);
@@ -283,9 +404,10 @@ export function createApiApp() {
 
   app.post('/api/admin/customers', requireAdmin, async (req, res) => {
     try {
-      const name = String(req.body.name || '').trim();
-      const phone = String(req.body.phone || '').trim();
-      const email = String(req.body.email || '').trim().toLowerCase();
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const name = String(body.name || '').trim();
+      const phone = String(body.phone || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
       const validEmail = !email || (email.length <= 160 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email));
       if (name.length < 2 || name.length > 120 || phone.length < 6 || phone.length > 30 || !validEmail) {
         return res.status(400).json({ error: 'Enter a valid customer name, phone number and email address.' });
@@ -328,8 +450,9 @@ export function createApiApp() {
 
   app.post('/api/admin/applications', requireAdmin, async (req, res) => {
     try {
-      const customerId = String(req.body.customerId || '').trim();
-      const serviceName = String(req.body.serviceName || '').trim();
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const customerId = String(body.customerId || '').trim();
+      const serviceName = String(body.serviceName || '').trim();
       if (!customerId || serviceName.length < 2 || serviceName.length > 120) return res.status(400).json({ error: 'Choose a customer and enter a valid service name.' });
       const ctx = req.adminContext;
       const customer = await ctx.db.collection('customers').doc(customerId).get();
@@ -356,9 +479,10 @@ export function createApiApp() {
 
   app.patch('/api/admin/applications/:id', requireAdmin, async (req, res) => {
     try {
-      const status = String(req.body.status || '');
-      const customerVisibleNote = String(req.body.customerVisibleNote || '').trim().slice(0, 500);
-      const internalNote = String(req.body.internalNote || '').trim().slice(0, 2000);
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const status = String(body.status || '');
+      const customerVisibleNote = String(body.customerVisibleNote || '').trim().slice(0, 500);
+      const internalNote = String(body.internalNote || '').trim().slice(0, 2000);
       if (!statuses.includes(status)) return res.status(400).json({ error: 'Choose a valid application status.' });
       const ctx = req.adminContext;
       const ref = ctx.db.collection('service_applications').doc(req.params.id);
@@ -379,35 +503,37 @@ export function createApiApp() {
       const ctx = req.adminContext;
       if (ctx.role !== 'Super Admin') return res.status(403).json({ error: 'Only the owner can change administrator roles.' });
       if (req.params.uid === ctx.uid) return res.status(400).json({ error: 'You cannot change your own role.' });
-      const role = req.body.role;
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const role = body.role;
       if (!['Admin', 'Super Admin'].includes(role)) return res.status(400).json({ error: 'Invalid role.' });
-      const usersQuery = ctx.db.collection('users').where('id', '==', req.params.uid).limit(1);
+      const usersQuery = ctx.db.collection('users').where('id', '==', req.params.uid);
       const auditRef = ctx.db.collection('admin_audit_logs').doc();
       await ctx.db.runTransaction(async (transaction) => {
         const users = await transaction.get(usersQuery);
         if (users.empty) {
-          const missingUser = new Error('USER_NOT_FOUND');
-          throw missingUser;
+          throw new Error('USER_NOT_FOUND');
         }
-        const target = users.docs[0];
-        const targetProfile = target.data();
-        const previousRole = targetProfile.role;
-        if (targetProfile.invitationStatus === 'pending' && role === 'Super Admin') {
-          const pendingInvitation = new Error('PENDING_INVITATION_ROLE_LOCKED');
-          throw pendingInvitation;
+        const { primary: targetProfile, isSuspended } = resolveUserProfileDocs(users.docs, req.params.uid);
+        const previousRole = targetProfile?.role;
+        if (targetProfile?.invitationStatus === 'pending' && role === 'Super Admin') {
+          throw new Error('PENDING_INVITATION_ROLE_LOCKED');
         }
         if (previousRole === 'Super Admin' && role === 'Admin') {
           const superAdmins = await transaction.get(ctx.db.collection('users').where('role', '==', 'Super Admin'));
-          if (superAdmins.size <= 1) {
-            const lastSuperAdmin = new Error('LAST_SUPER_ADMIN');
-            throw lastSuperAdmin;
+          const uniqueSuperAdminUids = new Set(
+            superAdmins.docs.map((item: any) => String(item.data()?.id || item.id))
+          );
+          if (uniqueSuperAdminUids.size <= 1) {
+            throw new Error('LAST_SUPER_ADMIN');
           }
         }
-        transaction.update(target.ref, { role, roleUpdatedAt: FieldValue.serverTimestamp(), roleUpdatedBy: ctx.uid });
+        for (const docSnap of users.docs) {
+          transaction.update(docSnap.ref, { role, roleUpdatedAt: FieldValue.serverTimestamp(), roleUpdatedBy: ctx.uid });
+        }
         transaction.set(ctx.db.collection('admin_access').doc(req.params.uid), {
           uid: req.params.uid,
           role,
-          status: targetProfile.status === 'suspended' || targetProfile.invitationStatus === 'pending' ? 'inactive' : 'active',
+          status: isSuspended || targetProfile?.invitationStatus === 'pending' ? 'inactive' : 'active',
           syncedAt: FieldValue.serverTimestamp(),
         }, { merge: true });
         transaction.set(auditRef, {
@@ -429,23 +555,20 @@ export function createApiApp() {
     }
   });
 
-  const contactAttempts = new Map();
+  const contactAttempts = new Map<string, { count: number; resetAt: number }>();
   app.post('/api/public/contact', async (req, res) => {
     try {
       const ip = req.ip || req.socket.remoteAddress || 'unknown';
-      const now = Date.now();
-      const attempt = contactAttempts.get(ip);
-      if (attempt && attempt.resetAt > now && attempt.count >= 6) {
+      if (!checkRateLimit(contactAttempts, ip, 6, 15 * 60 * 1000)) {
         return res.status(429).json({ error: 'Too many messages. Please wait before sending another.' });
       }
-      if (!attempt || attempt.resetAt <= now) contactAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
-      else contactAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
 
-      const name = String(req.body.name || '').trim();
-      const email = String(req.body.email || '').trim().toLowerCase();
-      const phone = String(req.body.phone || '').trim();
-      const subject = String(req.body.subject || '').trim();
-      const message = String(req.body.message || '').trim();
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const name = String(body.name || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
+      const phone = String(body.phone || '').trim();
+      const subject = String(body.subject || '').trim();
+      const message = String(body.message || '').trim();
       if (name.length < 2 || name.length > 120 || email.length < 5 || email.length > 160
         || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)
         || phone.length > 30 || subject.length < 2 || subject.length > 160
@@ -453,12 +576,33 @@ export function createApiApp() {
         return res.status(400).json({ error: 'Please check the contact form fields and try again.' });
       }
 
-      const db = getAdminServices().db;
+      const db = resolveAdminServices().db;
       await db.collection('messages').add({
         name, email, phone, subject, message,
         status: 'Unread',
         created_at: new Date().toISOString(),
       });
+
+      // Best-effort server-side notification email (never blocks or exposes an open relay)
+      void dispatchEmail({
+        to: ['info@sohibulminsorclassic.com'],
+        subject: `New Contact Message: ${subject}`,
+        html: generateEmailTemplate('New Contact Message', `
+          <h1>New Contact Message</h1>
+          <p>You have received a new message from the website contact form.</p>
+          <table class="data-table">
+            <tr><th>Name</th><td>${escapeHtml(name)}</td></tr>
+            <tr><th>Email</th><td>${escapeHtml(email)}</td></tr>
+            <tr><th>Phone</th><td>${escapeHtml(phone || 'N/A')}</td></tr>
+            <tr><th>Service</th><td>${escapeHtml(subject)}</td></tr>
+          </table>
+          <h2>Message Content</h2>
+          <div style="background-color: #f8fafc; padding: 20px; border-radius: 8px; border-left: 4px solid #cca352; margin-top:10px;">
+            ${escapeHtml(message).replace(/\n/g, '<br/>')}
+          </div>
+        `),
+      }).catch((err) => console.error('Contact notification email failed:', err?.message || err));
+
       return res.status(201).json({ success: true });
     } catch (error) {
       console.error('Public contact submission failed:', error);
@@ -466,23 +610,20 @@ export function createApiApp() {
     }
   });
 
-  const subscriptionAttempts = new Map();
+  const subscriptionAttempts = new Map<string, { count: number; resetAt: number }>();
   app.post('/api/public/subscribe', async (req, res) => {
     try {
       const ip = req.ip || req.socket.remoteAddress || 'unknown';
-      const now = Date.now();
-      const attempt = subscriptionAttempts.get(ip);
-      if (attempt && attempt.resetAt > now && attempt.count >= 8) {
+      if (!checkRateLimit(subscriptionAttempts, ip, 8, 15 * 60 * 1000)) {
         return res.status(429).json({ error: 'Too many subscription attempts. Please wait and try again.' });
       }
-      if (!attempt || attempt.resetAt <= now) subscriptionAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
-      else subscriptionAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
 
-      const email = String(req.body.email || '').trim().toLowerCase();
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const email = String(body.email || '').trim().toLowerCase();
       if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
         return res.status(400).json({ error: 'Enter a valid email address.' });
       }
-      const db = getAdminServices().db;
+      const db = resolveAdminServices().db;
       const existing = await db.collection('subscribers').where('email', '==', email).limit(1).get();
       if (!existing.empty) return res.json({ success: true, alreadySubscribed: true });
       const subscriberId = createHash('sha256').update(email).digest('hex');
@@ -500,6 +641,21 @@ export function createApiApp() {
         if (writeError?.code !== 6 && writeError?.code !== 'already-exists') throw writeError;
         alreadySubscribed = true;
       }
+
+      if (!alreadySubscribed) {
+        void dispatchEmail({
+          to: [email],
+          subject: 'Welcome to Sohibul Minsor Classic!',
+          html: generateEmailTemplate('Welcome to Sohibul Minsor Classic!', `
+            <h1>Welcome to Our Community!</h1>
+            <p>Thank you for subscribing to the Sohibul Minsor Classic newsletter.</p>
+            <p>We are thrilled to have you with us. You will now receive exclusive updates on our premium travel packages, Hajj &amp; Umrah services, scholarships, and special offers.</p>
+            <p>If you have any questions, feel free to reply to this email or contact our support team.</p>
+            <center><a href="https://sohibulminsorclassic.com" class="btn">Explore Our Services</a></center>
+          `),
+        }).catch((err) => console.error('Welcome email failed:', err?.message || err));
+      }
+
       return res.json({ success: true, alreadySubscribed });
     } catch (error) {
       console.error('Public newsletter subscription failed:', error);
@@ -507,22 +663,32 @@ export function createApiApp() {
     }
   });
 
-  const trackingAttempts = new Map();
+  const trackingAttempts = new Map<string, { count: number; resetAt: number }>();
   app.post('/api/public/track', async (req, res) => {
     try {
       const ip = req.ip || req.socket.remoteAddress || 'unknown';
-      const now = Date.now();
-      const attempt = trackingAttempts.get(ip);
-      if (attempt && attempt.resetAt > now && attempt.count >= 12) return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
-      if (!attempt || attempt.resetAt <= now) trackingAttempts.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
-      else trackingAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
-      const reference = String(req.body.reference || '').trim().toUpperCase();
-      if (!/^SMC-[A-HJ-NP-Z2-9]{5}$/.test(reference)) return res.status(400).json({ error: 'Enter your 5-character SMC tracking code.' });
-      const db = getAdminServices().db;
+      if (!checkRateLimit(trackingAttempts, ip, 12, 15 * 60 * 1000)) {
+        return res.status(429).json({ error: 'Too many attempts. Please wait and try again.' });
+      }
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const reference = String(body.reference || '').trim().toUpperCase();
+      const pin = String(body.pin || '').trim();
+      const isStandardCode = TRACKING_CODE_REGEX.test(reference);
+      const isLegacyRef = !isStandardCode && LEGACY_TRACKING_REF_REGEX.test(reference) && pin.length > 0;
+      if (!isStandardCode && !isLegacyRef) {
+        return res.status(400).json({ error: 'Enter your 5-character SMC tracking code.' });
+      }
+      const db = resolveAdminServices().db;
       const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
       const application = matches.docs[0];
       if (!application) return res.status(404).json({ error: 'We could not find an application with that tracking code. Check the code and try again.' });
       const data = application.data();
+      // Backward compatibility for any legacy PIN-protected records
+      if (data.pinHash && data.pinSalt) {
+        if (!pin || !verifyLegacyPin(pin, String(data.pinHash), String(data.pinSalt))) {
+          return res.status(401).json({ error: 'This legacy tracking reference requires a valid verification PIN.' });
+        }
+      }
       const customer = await db.collection('customers').doc(data.customerId).get();
       const displayName = String(customer.data()?.name || 'Customer').trim();
       const historySnapshot = await db.collection('service_history').where('applicationId', '==', application.id).get();
@@ -542,30 +708,35 @@ export function createApiApp() {
     }
   });
 
-
-
-  const reviewAttempts = new Map();
+  const reviewAttempts = new Map<string, { count: number; resetAt: number }>();
   app.post('/api/public/review', async (req, res) => {
     try {
       const ip = req.ip || req.socket.remoteAddress || 'unknown';
-      const now = Date.now();
-      const attempt = reviewAttempts.get(ip);
-      if (attempt && attempt.resetAt > now && attempt.count >= 6) return res.status(429).json({ error: 'Too many review attempts. Please wait and try again.' });
-      if (!attempt || attempt.resetAt <= now) reviewAttempts.set(ip, { count: 1, resetAt: now + 60 * 60 * 1000 });
-      else reviewAttempts.set(ip, { count: attempt.count + 1, resetAt: attempt.resetAt });
+      if (!checkRateLimit(reviewAttempts, ip, 6, 60 * 60 * 1000)) {
+        return res.status(429).json({ error: 'Too many review attempts. Please wait and try again.' });
+      }
 
-      const reference = String(req.body.reference || '').trim().toUpperCase();
-      const rating = Number(req.body.rating);
-      const testimonial = String(req.body.testimonial || '').trim();
-      if (!/^SMC-[A-HJ-NP-Z2-9]{5}$/.test(reference)) return res.status(400).json({ error: 'Enter your 5-character SMC tracking code.' });
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const reference = String(body.reference || '').trim().toUpperCase();
+      const pin = String(body.pin || '').trim();
+      const rating = Number(body.rating);
+      const testimonial = String(body.testimonial || '').trim();
+      const isStandardCode = TRACKING_CODE_REGEX.test(reference);
+      const isLegacyRef = !isStandardCode && LEGACY_TRACKING_REF_REGEX.test(reference) && pin.length > 0;
+      if (!isStandardCode && !isLegacyRef) return res.status(400).json({ error: 'Enter your 5-character SMC tracking code.' });
       if (!Number.isInteger(rating) || rating < 1 || rating > 5) return res.status(400).json({ error: 'Choose a rating from 1 to 5 stars.' });
       if (testimonial.length < 10 || testimonial.length > 1500) return res.status(400).json({ error: 'Your review must be between 10 and 1,500 characters.' });
 
-      const db = getAdminServices().db;
+      const db = resolveAdminServices().db;
       const matches = await db.collection('service_applications').where('trackingRef', '==', reference).limit(1).get();
       const application = matches.docs[0];
       if (!application) return res.status(404).json({ error: 'We could not find an application with that tracking code. Check the code and try again.' });
       const data = application.data();
+      if (data.pinHash && data.pinSalt) {
+        if (!pin || !verifyLegacyPin(pin, String(data.pinHash), String(data.pinSalt))) {
+          return res.status(401).json({ error: 'This legacy tracking reference requires a valid verification PIN.' });
+        }
+      }
       if (data.status !== 'Successful') return res.status(403).json({ error: 'You can submit a testimonial after your service has been marked Successful.' });
 
       const customer = await db.collection('customers').doc(data.customerId).get();
@@ -598,7 +769,8 @@ export function createApiApp() {
 
   app.patch('/api/admin/customer-reviews/:id', requireAdmin, async (req, res) => {
     try {
-      const status = String(req.body.status || '');
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const status = String(body.status || '');
       if (!['Approved', 'Rejected'].includes(status)) return res.status(400).json({ error: 'Choose Approved or Rejected.' });
       const db = req.adminContext.db;
       const reviewRef = db.collection('customer_reviews').doc(req.params.id);
@@ -641,14 +813,14 @@ export function createApiApp() {
   });
 
   // Template generator for emails
-const generateEmailTemplate = (title, contentHtml) => {
-  return `
+  const generateEmailTemplate = (title: string, contentHtml: string) => {
+    return `
   <!DOCTYPE html>
   <html>
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>${title}</title>
+    <title>${escapeHtml(title)}</title>
     <style>
       body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f4f4f5; margin: 0; padding: 0; }
       .container { max-width: 600px; margin: 40px auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
@@ -687,177 +859,127 @@ const generateEmailTemplate = (title, contentHtml) => {
   </body>
   </html>
   `;
-};
+  };
 
-  // Function Invocation Mock (Email Integration)
-  app.post('/api/functions/:functionName', async (req, res) => {
+  const dispatchEmail = async ({ to, subject, html }: { to: string[]; subject: string; html: string }) => {
+    const validRecipients = to
+      .map((item) => String(item || '').trim().toLowerCase())
+      .filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(item));
+    if (validRecipients.length === 0) return { successes: 0, failures: 0 };
+
+    if (process.env.RESEND_API_KEY) {
+      const { Resend } = await import('resend');
+      const resend = new Resend(process.env.RESEND_API_KEY);
+      const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+      let successes = 0;
+      const chunkSize = 50;
+      for (let i = 0; i < validRecipients.length; i += chunkSize) {
+        const chunk = validRecipients.slice(i, i + chunkSize);
+        await resend.emails.send({
+          from: `Sohibul Minsor Classic <${fromEmail}>`,
+          to: fromEmail,
+          bcc: chunk,
+          subject,
+          html,
+        });
+        successes += chunk.length;
+      }
+      return { successes, failures: 0 };
+    }
+
+    const gmailUser = process.env.GMAIL_USER || 'info@sohibulminsorclassic.com';
+    const gmailPass = process.env.GMAIL_APP_PASSWORD;
+    if (gmailUser && gmailPass) {
+      const nodemailer = (await import('nodemailer')).default;
+      const transporter = nodemailer.createTransport({
+        service: 'gmail',
+        auth: { user: gmailUser, pass: gmailPass },
+      });
+      await transporter.sendMail({
+        from: `"Sohibul Minsor Classic" <${gmailUser}>`,
+        to: gmailUser,
+        bcc: validRecipients,
+        subject,
+        html,
+      });
+      return { successes: validRecipients.length, failures: 0 };
+    }
+
+    return { successes: validRecipients.length, failures: 0 };
+  };
+
+  // Authenticated admin email/function invocation endpoint (closed against open-relay abuse)
+  app.post('/api/functions/:functionName', requireAdmin, async (req, res) => {
     try {
       const { functionName } = req.params;
-      const payload = req.body.body || req.body;
-      
-      console.log(`Invoked edge function: ${functionName}`);
-      
+      const body = (req.body && typeof req.body === 'object') ? req.body : {};
+      const payload = (body.body && typeof body.body === 'object') ? body.body : body;
+
       if (functionName === 'send-mail' || functionName === 'email-handler') {
-        const bodyPayload = payload.payload || payload;
-        
-        const type = bodyPayload.type || payload.type;
-        let subject = bodyPayload.subject || 'Notification from Sohibul Minsor Classic';
-        
-        let to = [];
-        if (bodyPayload.subscribers && Array.isArray(bodyPayload.subscribers)) {
-          to = bodyPayload.subscribers;
+        const bodyPayload = (payload.payload && typeof payload.payload === 'object') ? payload.payload : payload;
+        const type = String(bodyPayload.type || payload.type || '');
+        let subject = String(bodyPayload.subject || 'Notification from Sohibul Minsor Classic').slice(0, 200);
+
+        let to: string[] = [];
+        if (Array.isArray(bodyPayload.subscribers)) {
+          to = bodyPayload.subscribers.slice(0, 500).map((item: unknown) => String(item || ''));
         } else if (bodyPayload.email) {
-          to = [bodyPayload.email];
-        } else if (type === 'contact') {
-          to = ['info@sohibulminsorclassic.com'];
+          to = [String(bodyPayload.email)];
         } else {
-           to = ['info@sohibulminsorclassic.com'];
+          to = ['info@sohibulminsorclassic.com'];
         }
-        
+
         if (to.length === 0) {
-          return res.json({ success: false, message: 'No recipients provided' });
+          return res.status(400).json({ success: false, message: 'No recipients provided' });
         }
-        
-        // Build responsive HTML based on type
+
         let finalHtml = '';
-        if (type === 'contact') {
-          finalHtml = generateEmailTemplate('New Contact Message', `
-            <h1>New Contact Message</h1>
-            <p>You have received a new message from the website contact form.</p>
-            <table class="data-table">
-              <tr><th>Name</th><td>${bodyPayload.name || 'N/A'}</td></tr>
-              <tr><th>Email</th><td>${bodyPayload.email || 'N/A'}</td></tr>
-              <tr><th>Phone</th><td>${bodyPayload.phone || 'N/A'}</td></tr>
-              <tr><th>Service</th><td>${bodyPayload.subject || 'N/A'}</td></tr>
-            </table>
-            <h2>Message Content</h2>
-            <div style="background-color: #f8fafc; padding: 20px; border-radius: 8px; border-left: 4px solid #cca352; margin-top:10px;">
-              ${(bodyPayload.message || bodyPayload.html || '').replace(/<[^>]+>/g, '')}
-            </div>
-          `);
-        } else if (type === 'welcome') {
-          subject = 'Welcome to Sohibul Minsor Classic!';
+        if (type === 'newsletter') {
+          subject = String(bodyPayload.subject || 'Latest Updates from Sohibul Minsor Classic').slice(0, 200);
+          const safeImageUrl =
+            typeof bodyPayload.image === 'string' && /^https?:\/\//i.test(bodyPayload.image.trim())
+              ? escapeHtml(bodyPayload.image.trim())
+              : '';
           finalHtml = generateEmailTemplate(subject, `
-            <h1>Welcome to Our Community!</h1>
-            <p>Thank you for subscribing to the Sohibul Minsor Classic newsletter.</p>
-            <p>We are thrilled to have you with us. You will now receive exclusive updates on our premium travel packages, Hajj & Umrah services, scholarships, and special offers.</p>
-            <p>If you have any questions, feel free to reply to this email or contact our support team.</p>
-            <center><a href="https://sohibulminsorclassic.com" class="btn">Explore Our Services</a></center>
-          `);
-        } else if (type === 'newsletter') {
-          subject = bodyPayload.subject || 'Latest Updates from Sohibul Minsor Classic';
-          finalHtml = generateEmailTemplate(subject, `
-            <h1 class="title">${bodyPayload.title || bodyPayload.subject || 'New Update'}</h1>
-            ${bodyPayload.image ? `<img src="${bodyPayload.image}" class="img-featured" alt="Featured Image" />` : ''}
-            <div class="summary">${bodyPayload.content || ''}</div>
+            <h1 class="title">${escapeHtml(bodyPayload.title || bodyPayload.subject || 'New Update')}</h1>
+            ${safeImageUrl ? `<img src="${safeImageUrl}" class="img-featured" alt="Featured Image" />` : ''}
+            <div class="summary">${escapeHtml(bodyPayload.content || '').replace(/\n/g, '<br/>')}</div>
             <div class="btn-container">
               <a href="https://sohibulminsorclassic.com/news" class="btn">Read More</a>
             </div>
           `);
+        } else if (type === 'password_change') {
+          subject = 'Security Alert: Password Changed';
+          finalHtml = generateEmailTemplate(subject, `
+            <h1>Password Changed</h1>
+            <p>Your Sohibul Minsor Classic admin account password was recently changed. If this was not you, please contact support immediately.</p>
+          `);
         } else {
-           // Fallback to provided HTML but wrapped in template
-           finalHtml = generateEmailTemplate(subject, bodyPayload.html || '<p>You have a new notification.</p>');
+          const safeText = escapeHtml(bodyPayload.message || bodyPayload.content || 'You have a new notification.').replace(/\n/g, '<br/>');
+          finalHtml = generateEmailTemplate(subject, `<p>${safeText}</p>`);
         }
-
-        
-        
-        // Helper to send individual email
-        const sendIndividualEmail = async (recipient, finalHtml) => {
-          if (process.env.RESEND_API_KEY) {
-             const { Resend } = await import('resend');
-             const resend = new Resend(process.env.RESEND_API_KEY);
-             const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
-             await resend.emails.send({
-               from: `Sohibul Minsor Classic <${fromEmail}>`,
-               to: recipient,
-               subject: subject,
-               html: finalHtml
-             });
-             return true;
-          }
-          
-          const gmailUser = process.env.GMAIL_USER || 'info@sohibulminsorclassic.com';
-          const gmailPass = process.env.GMAIL_APP_PASSWORD;
-          if (gmailUser && gmailPass) {
-            const nodemailer = (await import('nodemailer')).default;
-            const transporter = nodemailer.createTransport({
-              service: 'gmail',
-              auth: { user: gmailUser, pass: gmailPass }
-            });
-            await transporter.sendMail({
-              from: `"Sohibul Minsor Classic" <${gmailUser}>`,
-              to: recipient,
-              subject: subject,
-              html: finalHtml
-            });
-            return true;
-          }
-          
-          console.log(`[MOCK] Email sent to ${recipient}`);
-          return true;
-        };
 
         let successes = 0;
         let failures = 0;
-        
         try {
-          if (process.env.RESEND_API_KEY) {
-             const { Resend } = await import('resend');
-             const resend = new Resend(process.env.RESEND_API_KEY);
-             const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
-             
-             const chunkSize = 50;
-             for (let i = 0; i < to.length; i += chunkSize) {
-               const chunk = to.slice(i, i + chunkSize);
-               await resend.emails.send({
-                 from: `Sohibul Minsor Classic <${fromEmail}>`,
-                 to: fromEmail,
-                 bcc: chunk,
-                 subject: subject,
-                 html: finalHtml
-               });
-               successes += chunk.length;
-             }
-          } else {
-            const gmailUser = process.env.GMAIL_USER || 'info@sohibulminsorclassic.com';
-            const gmailPass = process.env.GMAIL_APP_PASSWORD;
-            
-            if (gmailUser && gmailPass) {
-              const nodemailer = (await import('nodemailer')).default;
-              const transporter = nodemailer.createTransport({
-                service: 'gmail',
-                auth: { user: gmailUser, pass: gmailPass }
-              });
-              
-              await transporter.sendMail({
-                from: `"Sohibul Minsor Classic" <${gmailUser}>`,
-                to: gmailUser,
-                bcc: to,
-                subject: subject,
-                html: finalHtml
-              });
-              successes = to.length;
-            } else {
-              console.log(`[MOCK] Bulk email sent to ${to.length} recipients via bcc`);
-              successes = to.length;
-            }
-          }
+          const result = await dispatchEmail({ to, subject, html: finalHtml });
+          successes = result.successes;
+          failures = result.failures;
         } catch (err) {
-          console.error('Failed bulk email send:', err);
+          console.error('Failed admin email send:', err);
           failures = to.length;
         }
 
-        return res.json({ 
-          success: true, 
-          message: `Emails processed. Successes: ${successes}, Failures: ${failures}`
+        return res.json({
+          success: true,
+          message: `Emails processed. Successes: ${successes}, Failures: ${failures}`,
         });
       }
 
-      res.json({ success: true, message: `Function ${functionName} executed` });
-
+      return res.status(404).json({ error: 'Unknown function.' });
     } catch (error: any) {
       console.error('Function error:', error);
-      res.status(500).json({ error: 'Request could not be completed. Please try again.' });
+      return res.status(500).json({ error: 'Request could not be completed. Please try again.' });
     }
   });
 

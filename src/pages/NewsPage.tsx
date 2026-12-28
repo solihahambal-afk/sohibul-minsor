@@ -478,18 +478,7 @@ export default function NewsPage() {
                   return;
                 }
 
-                try {
-                  apiClient.functions.invoke("send-mail", {
-                    body: { type: "welcome", payload: { email } }
-                  }).catch(emailErr => {
-                    console.error('Welcome email error:', emailErr);
-                  });
-                  
-                  toast.success('Subscription successful.');
-                } catch (err) {
-                  toast.success('Subscription successful.');
-                }
-                
+                toast.success('Subscription successful.');
                 setEmail('');
               } catch (error: any) {
                 console.error('Subscription error:', error);

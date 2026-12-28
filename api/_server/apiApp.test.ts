@@ -1,0 +1,439 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { randomBytes, scryptSync } from 'node:crypto';
+import {
+  createApiApp,
+  escapeHtml,
+  isAllowedOrigin,
+  TRACKING_CODE_REGEX,
+  verifyLegacyPin,
+} from './apiApp.js';
+import { FirebaseAdminConfigError } from './firebaseAdmin.js';
+
+type DocMap = Map<string, Record<string, any>>;
+
+function createMockDb(seed: Record<string, Record<string, Record<string, any>>> = {}) {
+  const collections = new Map<string, DocMap>();
+  for (const [colName, docs] of Object.entries(seed)) {
+    const map: DocMap = new Map();
+    for (const [id, data] of Object.entries(docs)) {
+      map.set(id, { ...data });
+    }
+    collections.set(colName, map);
+  }
+
+  let autoId = 1;
+  const getColMap = (name: string): DocMap => {
+    if (!collections.has(name)) collections.set(name, new Map());
+    return collections.get(name)!;
+  };
+
+  const makeSnap = (colName: string, id: string, data?: Record<string, any>) => ({
+    id,
+    exists: data !== undefined,
+    data: () => (data ? { ...data } : undefined),
+    ref: makeDocRef(colName, id),
+  });
+
+  const makeDocRef = (colName: string, id: string) => ({
+    id,
+    collectionName: colName,
+    async get() {
+      const col = getColMap(colName);
+      return makeSnap(colName, id, col.get(id));
+    },
+    async set(data: Record<string, any>, opts?: { merge?: boolean }) {
+      const col = getColMap(colName);
+      if (opts?.merge && col.has(id)) {
+        col.set(id, { ...col.get(id), ...data });
+      } else {
+        col.set(id, { ...data });
+      }
+    },
+    async create(data: Record<string, any>) {
+      const col = getColMap(colName);
+      if (col.has(id)) {
+        const err: any = new Error('ALREADY_EXISTS');
+        err.code = 6;
+        throw err;
+      }
+      col.set(id, { ...data });
+    },
+    async update(data: Record<string, any>) {
+      const col = getColMap(colName);
+      if (!col.has(id)) throw new Error('NOT_FOUND');
+      col.set(id, { ...col.get(id), ...data });
+    },
+    async delete() {
+      getColMap(colName).delete(id);
+    },
+  });
+
+  const makeQuery = (
+    colName: string,
+    filters: Array<{ field: string; op: string; value: any }> = [],
+    max?: number
+  ) => ({
+    where(field: string, op: string, value: any) {
+      return makeQuery(colName, [...filters, { field, op, value }], max);
+    },
+    orderBy() {
+      return makeQuery(colName, filters, max);
+    },
+    limit(n: number) {
+      return makeQuery(colName, filters, n);
+    },
+    async get() {
+      const col = getColMap(colName);
+      let entries = Array.from(col.entries()).filter(([, data]) =>
+        filters.every((f) => (f.op === '==' ? data[f.field] === f.value : true))
+      );
+      if (typeof max === 'number') entries = entries.slice(0, max);
+      const docs = entries.map(([id, data]) => makeSnap(colName, id, data));
+      return { docs, size: docs.length, empty: docs.length === 0 };
+    },
+  });
+
+  const db = {
+    _collections: collections,
+    collection(name: string) {
+      return {
+        ...makeQuery(name),
+        doc(id?: string) {
+          return makeDocRef(name, id || `auto_${autoId++}`);
+        },
+        async add(data: Record<string, any>) {
+          const ref = makeDocRef(name, `auto_${autoId++}`);
+          await ref.set(data);
+          return ref;
+        },
+      };
+    },
+    batch() {
+      const ops: Array<() => Promise<void>> = [];
+      return {
+        set(ref: any, data: any, opts?: any) {
+          ops.push(() => ref.set(data, opts));
+        },
+        update(ref: any, data: any) {
+          ops.push(() => ref.update(data));
+        },
+        async commit() {
+          for (const op of ops) await op();
+        },
+      };
+    },
+    async runTransaction(fn: (tx: any) => Promise<void>) {
+      const ops: Array<() => Promise<void>> = [];
+      const tx = {
+        get: (target: any) => target.get(),
+        update(ref: any, data: any) {
+          ops.push(() => ref.update(data));
+        },
+        set(ref: any, data: any, opts?: any) {
+          ops.push(() => ref.set(data, opts));
+        },
+      };
+      await fn(tx);
+      for (const op of ops) await op();
+    },
+  };
+
+  return db;
+}
+
+function createMockAuth(tokens: Record<string, { uid: string; email: string }>) {
+  const createdUsers: Record<string, { uid: string; email: string }> = {};
+  return {
+    async verifyIdToken(token: string) {
+      if (!tokens[token]) throw new Error('Invalid ID token');
+      return tokens[token];
+    },
+    async getUserByEmail(email: string) {
+      const existing = Object.values(createdUsers).find((u) => u.email === email);
+      if (existing) return existing;
+      const err: any = new Error('User not found');
+      err.code = 'auth/user-not-found';
+      throw err;
+    },
+    async createUser({ email }: { email: string }) {
+      const uid = `invited_${Object.keys(createdUsers).length + 1}`;
+      createdUsers[uid] = { uid, email };
+      return { uid, email };
+    },
+    async generatePasswordResetLink(email: string) {
+      return `https://sohibul-minsor-classic.firebaseapp.com/__/auth/action?mode=resetPassword&email=${encodeURIComponent(email)}`;
+    },
+    async deleteUser(uid: string) {
+      delete createdUsers[uid];
+    },
+  };
+}
+
+async function withServer(app: any, fn: (baseUrl: string) => Promise<void>) {
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  try {
+    await fn(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+test('security helpers: escapeHtml, isAllowedOrigin, and verifyLegacyPin', () => {
+  assert.equal(escapeHtml('<script>alert("x")</script>'), '&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;');
+  assert.equal(isAllowedOrigin(undefined), true);
+  assert.equal(isAllowedOrigin('https://www.sohibulminsorclassic.com'), true);
+  assert.equal(isAllowedOrigin('https://sohibulminsorclassic.com'), true);
+  assert.equal(isAllowedOrigin('http://localhost:3000'), true);
+  assert.equal(isAllowedOrigin('https://evil.example.com'), false);
+
+  const salt = randomBytes(16).toString('hex');
+  const pinHash = scryptSync('12345678', salt, 64).toString('hex');
+  assert.equal(verifyLegacyPin('12345678', pinHash, salt), true);
+  assert.equal(verifyLegacyPin('00000000', pinHash, salt), false);
+});
+
+test('GET /api/health verifies database connectivity and returns 503 when unavailable', async () => {
+  const healthyDb = createMockDb({ settings: { global: { siteName: 'SMC' } } });
+  const healthyApp = createApiApp({
+    getAdminServices: () => ({ auth: createMockAuth({}) as any, db: healthyDb as any }),
+  });
+
+  await withServer(healthyApp, async (base) => {
+    const res = await fetch(`${base}/api/health`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'ok', database: 'Connected' });
+  });
+
+  const brokenApp = createApiApp({
+    getAdminServices: () => {
+      throw new FirebaseAdminConfigError('Missing service account');
+    },
+  });
+
+  await withServer(brokenApp, async (base) => {
+    const res = await fetch(`${base}/api/health`);
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { status: 'degraded', database: 'Unavailable' });
+  });
+});
+
+test('Auth, RBAC, duplicate user doc role updates, and closed email relay', async () => {
+  const db = createMockDb({
+    users: {
+      'super-1': { id: 'super-1', email: 'solihahambal@gmail.com', name: 'Super One', role: 'Super Admin', status: 'active' },
+      'admin-1': { id: 'admin-1', email: 'staff@sohibulminsorclassic.com', name: 'Staff Admin', role: 'Admin', status: 'active' },
+      'dup-doc-a': { id: 'helpdesk-1', email: 'sohibulminsorhelpdesk@gmail.com', name: 'Helpdesk', role: 'Admin' },
+      'dup-doc-b': { id: 'helpdesk-1', email: 'sohibulminsorhelpdesk@gmail.com', name: 'Helpdesk', role: 'Admin' },
+      'regular-1': { id: 'regular-1', email: 'user@example.com', name: 'Regular', role: 'Customer', status: 'active' },
+    },
+  });
+  const auth = createMockAuth({
+    'token-super': { uid: 'super-1', email: 'solihahambal@gmail.com' },
+    'token-admin': { uid: 'admin-1', email: 'staff@sohibulminsorclassic.com' },
+    'token-regular': { uid: 'regular-1', email: 'user@example.com' },
+  });
+
+  const app = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+  });
+
+  await withServer(app, async (base) => {
+    // 1. Unauthenticated admin session -> 401
+    const unauth = await fetch(`${base}/api/admin/session`);
+    assert.equal(unauth.status, 401);
+
+    // 2. Invalid token -> 401
+    const badTok = await fetch(`${base}/api/admin/session`, { headers: { Authorization: 'Bearer invalid' } });
+    assert.equal(badTok.status, 401);
+
+    // 3. Non-admin role -> 403
+    const forbidden = await fetch(`${base}/api/admin/session`, { headers: { Authorization: 'Bearer token-regular' } });
+    assert.equal(forbidden.status, 403);
+
+    // 4. Valid Admin -> 200, but blocked from Super Admin routes
+    const adminSession = await fetch(`${base}/api/admin/session`, { headers: { Authorization: 'Bearer token-admin' } });
+    assert.equal(adminSession.status, 200);
+    assert.equal((await adminSession.json()).role, 'Admin');
+
+    const adminInvite = await fetch(`${base}/api/admin/users/invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'New Person', email: 'new@example.com' }),
+    });
+    assert.equal(adminInvite.status, 403);
+
+    const selfPromote = await fetch(`${base}/api/admin/users/admin-1/role`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer token-admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'Super Admin' }),
+    });
+    assert.equal(selfPromote.status, 403);
+
+    // 5. Super Admin invites a new Admin -> always assigned role: 'Admin'
+    const superInvite = await fetch(`${base}/api/admin/users/invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Invited Staff', email: 'invited@example.com', role: 'Super Admin' }),
+    });
+    assert.equal(superInvite.status, 201);
+    const inviteJson = await superInvite.json();
+    assert.equal(inviteJson.role, 'Admin');
+
+    // 6. Super Admin promotes duplicate-doc user -> ALL duplicate docs updated together
+    const promoteDup = await fetch(`${base}/api/admin/users/helpdesk-1/role`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'Super Admin' }),
+    });
+    assert.equal(promoteDup.status, 200);
+    assert.equal(db._collections.get('users')?.get('dup-doc-a')?.role, 'Super Admin');
+    assert.equal(db._collections.get('users')?.get('dup-doc-b')?.role, 'Super Admin');
+
+    // 7. Super Admin cannot change own role
+    const selfChange = await fetch(`${base}/api/admin/users/super-1/role`, {
+      method: 'PATCH',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'Admin' }),
+    });
+    assert.equal(selfChange.status, 400);
+
+    // 8. Closed email relay: unauthenticated POST /api/functions/send-mail -> 401
+    const relayAttack = await fetch(`${base}/api/functions/send-mail`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'newsletter', payload: { subscribers: ['victim@example.com'], subject: 'Spam' } }),
+    });
+    assert.equal(relayAttack.status, 401);
+
+    // 9. CORS blocks untrusted origin
+    const evilCors = await fetch(`${base}/api/health`, {
+      headers: { Origin: 'https://evil.example.com' },
+    });
+    assert.equal(evilCors.headers.get('access-control-allow-origin'), null);
+
+    const trustedCors = await fetch(`${base}/api/health`, {
+      headers: { Origin: 'https://www.sohibulminsorclassic.com' },
+    });
+    assert.equal(trustedCors.headers.get('access-control-allow-origin'), 'https://www.sohibulminsorclassic.com');
+  });
+});
+
+test('Customer creation, SMC-XXXXX application creation, public tracking privacy, and legacy PIN compatibility', async () => {
+  const legacySalt = randomBytes(16).toString('hex');
+  const legacyPinHash = scryptSync('87654321', legacySalt, 64).toString('hex');
+
+  const db = createMockDb({
+    users: {
+      'super-1': { id: 'super-1', email: 'solihahambal@gmail.com', name: 'Super Admin', role: 'Super Admin', status: 'active' },
+    },
+    customers: {
+      'legacy-cust': { customerCode: 'SMC-C-2025-LEGACY', name: 'Legacy Applicant', phone: '08099999999', email: 'legacy@private.test' },
+    },
+    service_applications: {
+      'legacy-app': {
+        trackingRef: 'SMC-2025-LEGACY01',
+        customerId: 'legacy-cust',
+        serviceName: 'Umrah Package',
+        status: 'Processing',
+        customerVisibleNote: 'Documents verified.',
+        pinHash: legacyPinHash,
+        pinSalt: legacySalt,
+      },
+    },
+    service_history: {
+      'legacy-hist': {
+        applicationId: 'legacy-app',
+        status: 'Processing',
+        customerVisibleNote: 'Documents verified.',
+        internalNote: 'SECRET INTERNAL STAFF NOTE',
+      },
+    },
+  });
+  const auth = createMockAuth({
+    'token-super': { uid: 'super-1', email: 'solihahambal@gmail.com' },
+  });
+
+  const app = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+  });
+
+  await withServer(app, async (base) => {
+    // 1. Create customer
+    const custRes = await fetch(`${base}/api/admin/customers`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Amina Bello', phone: '+2348012345678', email: 'amina@private.test' }),
+    });
+    assert.equal(custRes.status, 201);
+    const custData = await custRes.json();
+    assert.ok(custData.id);
+    assert.ok(custData.customerCode.startsWith('SMC-C-'));
+
+    // 2. Create service application -> generates valid SMC-XXXXX tracking code
+    const appRes = await fetch(`${base}/api/admin/applications`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerId: custData.id, serviceName: 'UK Student Visa' }),
+    });
+    assert.equal(appRes.status, 201);
+    const appData = await appRes.json();
+    assert.match(appData.trackingRef, TRACKING_CODE_REGEX);
+
+    // 3. Invalid tracking code -> 400
+    const badTrack = await fetch(`${base}/api/public/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: 'NOT-VALID' }),
+    });
+    assert.equal(badTrack.status, 400);
+
+    // 4. Valid format unknown tracking code -> 404
+    const missingTrack = await fetch(`${base}/api/public/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: 'SMC-23456' }),
+    });
+    assert.equal(missingTrack.status, 404);
+
+    // 5. Valid known tracking code -> 200 with NO private PII (phone/email/customerId/internalNote)
+    const okTrack = await fetch(`${base}/api/public/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: appData.trackingRef }),
+    });
+    assert.equal(okTrack.status, 200);
+    const tracked = await okTrack.json();
+    assert.equal(tracked.trackingRef, appData.trackingRef);
+    assert.equal(tracked.customerName, 'Amina Bello');
+    assert.equal(tracked.serviceName, 'UK Student Visa');
+    assert.equal('phone' in tracked, false);
+    assert.equal('email' in tracked, false);
+    assert.equal('customerId' in tracked, false);
+    assert.equal('customerCode' in tracked, false);
+
+    // 6. Legacy PIN record requires valid PIN
+    const legacyWrongPin = await fetch(`${base}/api/public/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: 'SMC-2025-LEGACY01', pin: '00000000' }),
+    });
+    assert.equal(legacyWrongPin.status, 401);
+
+    const legacyRightPin = await fetch(`${base}/api/public/track`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reference: 'SMC-2025-LEGACY01', pin: '87654321' }),
+    });
+    assert.equal(legacyRightPin.status, 200);
+    const legacyPayload = await legacyRightPin.json();
+    assert.equal(legacyPayload.trackingRef, 'SMC-2025-LEGACY01');
+    assert.equal(JSON.stringify(legacyPayload).includes('SECRET INTERNAL STAFF NOTE'), false);
+    assert.equal(JSON.stringify(legacyPayload).includes('08099999999'), false);
+    assert.equal(JSON.stringify(legacyPayload).includes('legacy@private.test'), false);
+  });
+});

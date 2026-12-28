@@ -34,14 +34,6 @@ export default function Footer() {
 
       toast.success('Subscription successful.');
       setEmail('');
-      apiClient.functions.invoke("send-mail", {
-        body: {
-          type: "welcome",
-          payload: { email: emailToSubscribe }
-        }
-      }).catch(emailErr => {
-        console.error('Welcome email error:', emailErr);
-      });
     } catch (error: any) {
       console.error('Subscription error:', error);
       toast.error(getErrorMessage(error, 'Failed to subscribe. Please try again.'));

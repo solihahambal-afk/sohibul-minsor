@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   cert,
   getApp as getAdminApp,
@@ -32,13 +33,19 @@ export class FirebaseAdminConfigError extends Error {
   }
 }
 
-const DEFAULT_FIREBASE_CONFIG: FirebaseAppletConfig = {
+export const DEFAULT_FIREBASE_CONFIG: FirebaseAppletConfig = {
   projectId: 'sohibul-minsor-classic',
   firestoreDatabaseId: 'ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23',
 };
 
 export function loadFirebaseConfig(cwd: string = process.cwd()): FirebaseAppletConfig {
   const candidates = [path.join(cwd, 'firebase-applet-config.json')];
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(path.resolve(moduleDir, '..', '..', 'firebase-applet-config.json'));
+  } catch {
+    // Ignore when import.meta.url is not a file URL (e.g. CJS bundle).
+  }
   if (typeof __dirname !== 'undefined') {
     candidates.push(path.resolve(__dirname, '..', '..', 'firebase-applet-config.json'));
   }
@@ -151,10 +158,10 @@ export function getAdminServices(
   firebaseConfig: FirebaseAppletConfig = loadFirebaseConfig()
 ): { auth: Auth; db: Firestore } {
   const adminApp = getOrInitializeAdminApp(env, firebaseConfig);
-  const databaseId = env.FIRESTORE_DATABASE_ID || firebaseConfig.firestoreDatabaseId;
-  const db =
-    databaseId && databaseId !== '(default)'
-      ? getFirebaseAdminFirestore(adminApp, databaseId)
-      : getFirebaseAdminFirestore(adminApp);
+  const rawDatabaseId = (env.FIRESTORE_DATABASE_ID ?? firebaseConfig.firestoreDatabaseId ?? '').trim();
+  if (!rawDatabaseId || rawDatabaseId === '(default)') {
+    throw new FirebaseAdminConfigError('Configured Firestore database ID is missing or invalid.');
+  }
+  const db = getFirebaseAdminFirestore(adminApp, rawDatabaseId);
   return { auth: getFirebaseAdminAuth(adminApp), db };
 }

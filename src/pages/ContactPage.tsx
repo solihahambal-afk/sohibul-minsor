@@ -34,21 +34,6 @@ export default function ContactPage() {
 
       setSubmitSuccess(true);
       setFormData({ name: '', email: '', phone: '', subject: '', message: '' });
-
-      // Email notification is best-effort; the message is already safely stored.
-      apiClient.functions.invoke("email-handler", {
-        body: {
-          type: "contact",
-          subject: 'New Contact Message: ' + dataToSubmit.subject,
-          html: '<h2>New message from ' + dataToSubmit.name + '</h2>' +
-            '<p><strong>Email:</strong> ' + dataToSubmit.email + '</p>' +
-            '<p><strong>Phone:</strong> ' + (dataToSubmit.phone || 'N/A') + '</p>' +
-            '<p><strong>Subject:</strong> ' + dataToSubmit.subject + '</p>' +
-            '<p><strong>Message:</strong><br/>' + dataToSubmit.message + '</p>'
-        }
-      }).catch(emailErr => {
-        console.error("Failed to send contact email async:", emailErr);
-      });
     } catch (err: any) {
       console.error('Contact submission failed:', err);
       setSubmitError(err.message || 'Your message could not be sent. Please try again.');

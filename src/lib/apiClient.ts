@@ -74,11 +74,15 @@ export class ApiMockBuilder {
       try {
         return await operation();
       } catch (error: any) {
-        if (error.code === 'unavailable' || error.message?.includes('network')) {
+        const message = String(error?.message || '');
+        const isTransient =
+          error?.code === 'unavailable' ||
+          error?.code === 'deadline-exceeded' ||
+          /network|offline|could not reach/i.test(message);
+        if (isTransient) {
           retries++;
           if (retries >= maxRetries) throw error;
-          const delay = Math.pow(2, retries) * 1000 + Math.random() * 1000;
-          console.warn(`Database connection failed. Retrying in ${Math.round(delay)}ms...`);
+          const delay = Math.pow(2, retries) * 500 + Math.random() * 400;
           await new Promise(resolve => setTimeout(resolve, delay));
         } else {
           throw error;
@@ -188,7 +192,7 @@ export class ApiMockBuilder {
     
     if (this.filters.eq) {
       for (const [col, val] of this.filters.eq) {
-        q = fsQuery(q, where(col === 'id' ? '__name__' : col, '==', val));
+        q = fsQuery(q, where(col === 'id' && this.tableName !== 'users' ? '__name__' : col, '==', val));
       }
     }
     if (this.options.order) {
@@ -234,12 +238,17 @@ export const apiClient = {
   },
   functions: {
     invoke: async (functionName: string, options: any) => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (auth.currentUser) {
+        const token = await auth.currentUser.getIdToken();
+        headers.Authorization = `Bearer ${token}`;
+      }
       const response = await fetch(`/api/functions/${functionName}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(options.body)
+        headers,
+        body: JSON.stringify(options?.body ?? {})
       });
-      const json = await response.json();
+      const json = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(json.error || 'Function failed');
       return { data: json, error: null };
     }
@@ -253,5 +262,16 @@ export const apiClient = {
 export const hasApiConfig = true;
 
 export const getErrorMessage = (error: any, defaultMessage: string) => {
-  return error?.message || defaultMessage;
+  const code = String(error?.code || '');
+  const message = String(error?.message || '');
+  if (code === 'unavailable' || /offline|could not reach|network/i.test(message)) {
+    return 'Unable to connect right now. Please check your internet connection and try again.';
+  }
+  if (code === 'permission-denied' || /insufficient permissions/i.test(message)) {
+    return 'You do not have permission to perform this action.';
+  }
+  if (!message || /firebase|firestore/i.test(message)) {
+    return defaultMessage;
+  }
+  return message;
 };
