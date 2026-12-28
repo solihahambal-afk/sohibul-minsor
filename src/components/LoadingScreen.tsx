@@ -31,6 +31,12 @@ export default function LoadingScreen({ children }: { children: React.ReactNode 
 
   // Show loading screen until resources are loaded AND auth is initialized AND min time met
   const isAppLoading = !isResourcesLoaded || isAuthLoading || !isMinimumTimeMet;
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+  const isPortalRoute =
+    pathname.startsWith('/admin') ||
+    pathname.startsWith('/smc-dashboard') ||
+    pathname.startsWith('/reset-password');
+  const loadingLabel = isPortalRoute ? 'Loading Portal...' : 'Loading Website...';
 
   return (
     <>
@@ -81,7 +87,7 @@ export default function LoadingScreen({ children }: { children: React.ReactNode 
               transition={{ delay: 0.2, duration: 0.5 }}
               className="mt-8 text-primary-900 font-serif font-medium tracking-widest uppercase text-sm"
             >
-              Loading Portal...
+              {loadingLabel}
             </motion.div>
           </motion.div>
         )}

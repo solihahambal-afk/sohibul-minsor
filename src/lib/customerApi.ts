@@ -9,6 +9,10 @@ export async function adminRequest<T = any>(path: string, method = 'GET', body?:
     headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('The backend server is not reachable on this host. Please run or publish the full-stack server.');
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || 'The request could not be completed.');
   return payload as T;

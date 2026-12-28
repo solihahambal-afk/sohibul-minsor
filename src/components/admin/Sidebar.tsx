@@ -1,7 +1,6 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { 
-  Activity,
   LayoutDashboard, 
   FileText, 
   Briefcase, 
@@ -10,7 +9,6 @@ import {
   MessageSquare, 
   Users, 
   Mail, 
-  Settings,
   UserCircle,
   LogOut,
   Compass,
@@ -36,7 +34,6 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
     { name: 'Scholarships', icon: GraduationCap, path: '/admin/scholarships' },
     { name: 'Testimonials', icon: MessageSquare, path: '/admin/testimonials' },
     { name: 'Customers & Tracking', icon: Users, path: '/admin/customers' },
-    { name: 'Customer Reviews', icon: MessageSquare, path: '/admin/customer-reviews' },
   ];
 
   if (user?.role === 'Super Admin') {
@@ -51,9 +48,7 @@ export default function Sidebar({ onClose }: { onClose?: () => void }) {
   // Super Admin only routes
   if (user?.role === 'Super Admin') {
     navItems.push(
-      { name: 'Admin Users', icon: Users, path: '/admin/users' },
-      { name: 'System Health', icon: Activity, path: '/admin/health' },
-      { name: 'System Settings', icon: Settings, path: '/admin/settings' }
+      { name: 'Admin Users', icon: Users, path: '/admin/users' }
     );
   }
 

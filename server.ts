@@ -2,7 +2,6 @@ import express from 'express';
 import { readFileSync } from 'node:fs';
 import path from 'path';
 import cors from 'cors';
-import { createServer as createViteServer } from 'vite';
 import { getApp as getAdminApp, getApps as getAdminApps, initializeApp as initializeAdminApp } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore as getFirebaseAdminFirestore } from 'firebase-admin/firestore';
@@ -17,9 +16,8 @@ declare global {
   }
 }
 
-async function startServer() {
+export function createApiApp() {
   const app = express();
-  const PORT = 3000;
 
   app.use(cors());
   app.use(express.json({ limit: '50mb' }));
@@ -37,6 +35,7 @@ async function startServer() {
     return JSON.parse(readFileSync(configPath, 'utf8')) as {
       projectId?: string;
       firestoreDatabaseId?: string;
+      apiKey?: string;
     };
   };
 
@@ -108,8 +107,7 @@ async function startServer() {
       if (!token) return res.status(401).json({ error: 'Please sign in to activate your invitation.' });
       const services = getAdminServices();
       const decoded = await services.auth.verifyIdToken(token);
-      const account = await services.auth.getUser(decoded.uid);
-      const email = String(account.email || '').trim().toLowerCase();
+      const email = String(decoded.email || '').trim().toLowerCase();
       if (!email) return res.status(403).json({ error: 'The signed-in account has no email address.' });
 
       const matches = await services.db.collection('users').where('id', '==', decoded.uid).limit(1).get();
@@ -155,10 +153,33 @@ async function startServer() {
   app.get('/api/admin/users', requireAdmin, async (req, res) => {
     try {
       if (req.adminContext.role !== 'Super Admin') return res.status(403).json({ error: 'Only the owner can view administrator accounts.' });
-      const snapshot = await req.adminContext.db.collection('users').limit(300).get();
-      const users = snapshot.docs.map((item) => {
+      const snapshot = await req.adminContext.db.collection('users').limit(500).get();
+      const byUid = new Map<string, any>();
+      for (const item of snapshot.docs) {
         const data = item.data();
-        return { id: data.id || item.id, email: data.email || '', name: data.name || data.full_name || 'Admin User', role: data.role || 'Unassigned' };
+        const uid = String(data.id || item.id);
+        const candidate = {
+          id: uid,
+          email: data.email || '',
+          name: data.name || data.full_name || 'Admin User',
+          role: data.role || 'Unassigned',
+          status: data.status || 'active',
+          invitationStatus: data.invitationStatus || null,
+          avatarUrl: data.avatarUrl || data.avatar_url || null,
+        };
+        const existing = byUid.get(uid);
+        if (
+          !existing ||
+          (candidate.role === 'Super Admin' && existing.role !== 'Super Admin') ||
+          (candidate.name !== 'Admin User' && existing.name === 'Admin User')
+        ) {
+          byUid.set(uid, candidate);
+        }
+      }
+      const users = Array.from(byUid.values()).sort((a, b) => {
+        if (a.role === 'Super Admin' && b.role !== 'Super Admin') return -1;
+        if (b.role === 'Super Admin' && a.role !== 'Super Admin') return 1;
+        return a.email.localeCompare(b.email);
       });
       return res.json({ users });
     } catch (error) { console.error(error); return res.status(500).json({ error: 'Could not load administrator accounts.' }); }
@@ -166,6 +187,7 @@ async function startServer() {
 
   app.post('/api/admin/users/invite', requireAdmin, async (req, res) => {
     let createdUid: string | null = null;
+    let createdViaAdminAuth = false;
     try {
       const ctx = req.adminContext;
       if (ctx.role !== 'Super Admin') return res.status(403).json({ error: 'Only a Super Admin can invite administrators.' });
@@ -176,51 +198,97 @@ async function startServer() {
         return res.status(400).json({ error: 'Enter a valid name and email address.' });
       }
 
-      const services = getAdminServices();
-      try {
-        await services.auth.getUserByEmail(email);
-        return res.status(409).json({ error: 'An account already exists for this email address.' });
-      } catch (lookupError) {
-        if (lookupError?.code !== 'auth/user-not-found') throw lookupError;
+      const existingProfile = await ctx.db.collection('users').where('email', '==', email).limit(1).get();
+      if (!existingProfile.empty) {
+        return res.status(409).json({ error: 'An administrator account already exists for this email address.' });
       }
 
+      const services = getAdminServices();
       const temporaryPassword = randomBytes(48).toString('base64url');
-      const invitedUser = await services.auth.createUser({ email, displayName: name, password: temporaryPassword, emailVerified: false, disabled: false });
-      createdUid = invitedUser.uid;
       const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || 'https://sohibulminsorclassic.com/smc-dashboard';
-      const setupLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+      let setupLink: string | null = null;
+      let emailSent = false;
 
-      const profileRef = ctx.db.collection('users').doc();
+      try {
+        try {
+          await services.auth.getUserByEmail(email);
+          return res.status(409).json({ error: 'An account already exists for this email address.' });
+        } catch (lookupError: any) {
+          if (lookupError?.code !== 'auth/user-not-found') throw lookupError;
+        }
+        const invitedUser = await services.auth.createUser({ email, displayName: name, password: temporaryPassword, emailVerified: false, disabled: false });
+        createdUid = invitedUser.uid;
+        createdViaAdminAuth = true;
+        setupLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+      } catch (adminAuthError: any) {
+        const msg = String(adminAuthError?.message || '');
+        const isCrossProjectAuthError =
+          adminAuthError?.code === 'auth/internal-error' ||
+          msg.includes('SERVICE_DISABLED') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('Identity Toolkit API');
+        if (!isCrossProjectAuthError) throw adminAuthError;
+
+        // Cross-project fallback using the project's public Auth REST API key.
+        const cfg = loadFirebaseConfig();
+        if (!cfg.apiKey) throw adminAuthError;
+
+        const signUpResp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password: temporaryPassword, returnSecureToken: true }),
+        });
+        const signUpPayload = await signUpResp.json().catch(() => ({}));
+        if (!signUpResp.ok) {
+          const reason = String(signUpPayload?.error?.message || '');
+          if (reason.includes('EMAIL_EXISTS')) {
+            return res.status(409).json({ error: 'An account already exists for this email address.' });
+          }
+          throw new Error(reason || 'Could not create administrator account.');
+        }
+        createdUid = String(signUpPayload.localId);
+
+        const resetResp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${cfg.apiKey}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestType: 'PASSWORD_RESET', email }),
+        });
+        emailSent = resetResp.ok;
+      }
+
+      const profileRef = ctx.db.collection('users').doc(createdUid!);
       const auditRef = ctx.db.collection('admin_audit_logs').doc();
       const batch = ctx.db.batch();
       batch.set(profileRef, {
-        id: invitedUser.uid,
+        id: createdUid,
         email,
         name,
+        full_name: name,
         role: 'Admin',
         status: 'pending',
         invitationStatus: 'pending',
         invitedAt: FieldValue.serverTimestamp(),
         invitedBy: ctx.uid,
+        created_at: new Date().toISOString(),
         createdAt: FieldValue.serverTimestamp(),
       });
       batch.set(auditRef, {
         action: 'administrator_invited',
         actorUid: ctx.uid,
-        targetUid: invitedUser.uid,
+        targetUid: createdUid,
         assignedRole: 'Admin',
         createdAt: FieldValue.serverTimestamp(),
       });
       await batch.commit();
 
-      return res.status(201).json({ success: true, email, name, role: 'Admin', setupLink });
-    } catch (error) {
-      if (createdUid) {
-        try { await getAdminServices().auth.deleteUser(createdUid); } catch (cleanupError) { console.error('Could not roll back invited Firebase account:', cleanupError); }
+      return res.status(201).json({ success: true, email, name, role: 'Admin', setupLink, emailSent });
+    } catch (error: any) {
+      if (createdUid && createdViaAdminAuth) {
+        try { await getAdminServices().auth.deleteUser(createdUid); } catch (cleanupError) { console.error('Could not roll back invited account:', cleanupError); }
       }
       if (error?.code === 'auth/email-already-exists') return res.status(409).json({ error: 'An account already exists for this email address.' });
       console.error('Administrator invitation failed:', error);
-      return res.status(500).json({ error: 'Could not create the administrator invitation. No invitation email was sent.' });
+      return res.status(500).json({ error: 'Could not create the administrator invitation. Please try again.' });
     }
   });
 
@@ -823,8 +891,16 @@ const generateEmailTemplate = (title, contentHtml) => {
     });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
+  const PORT = Number(process.env.PORT) || 3000;
+
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -844,4 +920,6 @@ const generateEmailTemplate = (title, contentHtml) => {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}

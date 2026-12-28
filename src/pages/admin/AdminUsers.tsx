@@ -12,6 +12,7 @@ export default function AdminUsers() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [isInviting, setIsInviting] = useState(false);
   const [setupLink, setSetupLink] = useState('');
+  const [invitedEmailNotice, setInvitedEmailNotice] = useState('');
 
   const fetchUsers = async () => {
     setIsLoading(true);
@@ -34,15 +35,21 @@ export default function AdminUsers() {
     if (user?.role !== 'Super Admin') return;
     setIsInviting(true);
     setSetupLink('');
+    setInvitedEmailNotice('');
     try {
-      const result = await adminRequest<{ setupLink: string; email: string }>('/api/admin/users/invite', 'POST', {
+      const result = await adminRequest<{ setupLink?: string | null; emailSent?: boolean; email: string }>('/api/admin/users/invite', 'POST', {
         name: inviteName.trim(),
         email: inviteEmail.trim(),
       });
-      setSetupLink(result.setupLink);
+      if (result.setupLink) {
+        setSetupLink(result.setupLink);
+        toast.success('Admin account created. Copy the setup link and share it securely.');
+      } else {
+        setInvitedEmailNotice(result.email);
+        toast.success(`Admin account created and password setup email sent to ${result.email}.`);
+      }
       setInviteName('');
       setInviteEmail('');
-      toast.success('Admin account created. Copy the setup link and share it securely.');
       await fetchUsers();
     } catch (error) {
       console.error('Error inviting administrator:', error);
@@ -116,6 +123,12 @@ export default function AdminUsers() {
                   <Copy className="w-4 h-4" /> Copy link
                 </button>
               </div>
+            </div>
+          )}
+          {invitedEmailNotice && (
+            <div className="rounded-md border border-green-300 bg-green-50 dark:bg-green-900/20 dark:border-green-700 p-4 space-y-1">
+              <p className="text-sm font-semibold text-green-900 dark:text-green-200">Administrator invitation created</p>
+              <p className="text-xs text-green-800 dark:text-green-300">A password setup email has been sent to <strong>{invitedEmailNotice}</strong>. Once they set their password and sign in at /smc-dashboard, their account will activate automatically.</p>
             </div>
           )}
         </section>

@@ -18,16 +18,13 @@ import AdminServices from './pages/admin/AdminServices';
 import AdminHajjUmrah from './pages/admin/AdminHajjUmrah';
 import AdminScholarships from './pages/admin/AdminScholarships';
 import AdminTestimonials from './pages/admin/AdminTestimonials';
-import AdminHealth from './pages/admin/AdminHealth';
 import AdminSubscribers from './pages/admin/AdminSubscribers';
 import AdminGallery from './pages/admin/AdminGallery';
-import AdminSettings from './pages/admin/AdminSettings';
 import AdminMessages from './pages/admin/AdminMessages';
 import AdminProfile from './pages/admin/AdminProfile';
 import AdminUsers from './pages/admin/AdminUsers';
 import ResetPassword from './pages/ResetPassword';
 import AdminCustomers from './pages/admin/AdminCustomers';
-import AdminCustomerReviews from './pages/admin/AdminCustomerReviews';
 import TrackServicePage from './pages/TrackServicePage';
 import LoadingScreen from './components/LoadingScreen';
 
@@ -74,16 +71,12 @@ export default function App() {
               </SuperAdminRoute>
             } />
             <Route path="testimonials" element={<AdminTestimonials />} />
-            <Route path="health" element={<AdminHealth />} />
+            <Route path="health" element={<Navigate to="/admin/dashboard" replace />} />
             <Route path="subscribers" element={<AdminSubscribers />} />
             <Route path="messages" element={<AdminMessages />} />
             <Route path="customers" element={<AdminCustomers />} />
-            <Route path="customer-reviews" element={<AdminCustomerReviews />} />
-            <Route path="settings" element={
-              <SuperAdminRoute>
-                <AdminSettings />
-              </SuperAdminRoute>
-            } />
+            <Route path="customer-reviews" element={<Navigate to="/admin/testimonials" replace />} />
+            <Route path="settings" element={<Navigate to="/admin/dashboard" replace />} />
             <Route path="profile" element={<AdminProfile />} />
             <Route path="users" element={<SuperAdminRoute><AdminUsers /></SuperAdminRoute>} />
           </Route>
