@@ -316,7 +316,7 @@ export function createApiApp() {
         db.collection('service_applications').orderBy('createdAt', 'desc').limit(300).get(),
         db.collection('customers').limit(500).get()
       ]);
-      const customerMap = new Map(customerDocs.docs.map((doc) => [doc.id, doc.data()]));
+      const customerMap = new Map<string, Record<string, any>>(customerDocs.docs.map((doc) => [doc.id, doc.data()]));
       const applications = apps.docs.map((doc) => {
         const data = doc.data();
         const customer = customerMap.get(data.customerId) || {};

@@ -32,19 +32,25 @@ export class FirebaseAdminConfigError extends Error {
   }
 }
 
+const DEFAULT_FIREBASE_CONFIG: FirebaseAppletConfig = {
+  projectId: 'sohibul-minsor-classic',
+  firestoreDatabaseId: 'ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23',
+};
+
 export function loadFirebaseConfig(cwd: string = process.cwd()): FirebaseAppletConfig {
   const candidates = [path.join(cwd, 'firebase-applet-config.json')];
   if (typeof __dirname !== 'undefined') {
-    candidates.push(path.resolve(__dirname, '..', 'firebase-applet-config.json'));
+    candidates.push(path.resolve(__dirname, '..', '..', 'firebase-applet-config.json'));
   }
   for (const configPath of candidates) {
     try {
-      return JSON.parse(readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
+      const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
+      return { ...DEFAULT_FIREBASE_CONFIG, ...parsed };
     } catch {
       // Try next candidate path.
     }
   }
-  return {};
+  return { ...DEFAULT_FIREBASE_CONFIG };
 }
 
 /**

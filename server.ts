@@ -1,6 +1,6 @@
 import express from 'express';
 import path from 'path';
-import { createApiApp } from './server/apiApp.js';
+import { createApiApp } from './api/_server/apiApp.js';
 
 export { createApiApp };
 
