@@ -1,11 +1,24 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
+import {emitFaviconAssets} from './scripts/faviconBuilder';
+
+function smcFaviconPlugin(): Plugin {
+  return {
+    name: 'smc-favicon-emit',
+    buildStart() {
+      emitFaviconAssets(path.resolve(__dirname, 'public'));
+    },
+    closeBundle() {
+      emitFaviconAssets(path.resolve(__dirname, 'dist'));
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), smcFaviconPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
