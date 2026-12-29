@@ -437,3 +437,179 @@ test('Customer creation, SMC-XXXXX application creation, public tracking privacy
     assert.equal(JSON.stringify(legacyPayload).includes('legacy@private.test'), false);
   });
 });
+
+test('Admin invitations automatically send direct email via branded mailer or built-in auth email, and support resend-invite', async () => {
+  const db = createMockDb({
+    users: {
+      'super-1': { id: 'super-1', email: 'solihahambal@gmail.com', name: 'Super Admin', role: 'Super Admin', status: 'active' },
+      'admin-1': { id: 'admin-1', email: 'staff@sohibulminsorclassic.com', name: 'Staff Admin', role: 'Admin', status: 'active' },
+    },
+  });
+  const auth = createMockAuth({
+    'token-super': { uid: 'super-1', email: 'solihahambal@gmail.com' },
+    'token-admin': { uid: 'admin-1', email: 'staff@sohibulminsorclassic.com' },
+  });
+
+  // Case 1: Zero-config built-in Firebase Auth email delivery (accounts:sendOobCode)
+  const oobCalls: Array<{ url: string; body: any }> = [];
+  const appWithAuthEmail = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+    loadFirebaseConfig: () => ({ projectId: 'sohibul-minsor-classic', firestoreDatabaseId: 'test-db', apiKey: 'test-web-key' }),
+    fetchImpl: (async (url: any, init: any) => {
+      oobCalls.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) });
+      return new Response(JSON.stringify({ email: 'newstaff@gmail.com' }), { status: 200 });
+    }) as any,
+  });
+
+  await withServer(appWithAuthEmail, async (base) => {
+    const inviteRes = await fetch(`${base}/api/admin/users/invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'New Staff', email: 'newstaff@gmail.com' }),
+    });
+    assert.equal(inviteRes.status, 201);
+    const inviteData = await inviteRes.json();
+    assert.equal(inviteData.emailSent, true);
+    assert.equal(inviteData.deliveryMethod, 'auth_email');
+    assert.equal(inviteData.setupLink, null);
+    assert.equal(oobCalls.length, 1);
+    assert.ok(oobCalls[0].url.includes('accounts:sendOobCode?key=test-web-key'));
+    assert.equal(oobCalls[0].body.requestType, 'PASSWORD_RESET');
+    assert.equal(oobCalls[0].body.email, 'newstaff@gmail.com');
+
+    // Non-super admin cannot resend
+    const forbiddenResend = await fetch(`${base}/api/admin/users/invited_1/resend-invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-admin' },
+    });
+    assert.equal(forbiddenResend.status, 403);
+
+    // Active account cannot be resent
+    const activeResend = await fetch(`${base}/api/admin/users/admin-1/resend-invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(activeResend.status, 409);
+
+    // Pending account CAN be resent by Super Admin
+    const okResend = await fetch(`${base}/api/admin/users/invited_1/resend-invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(okResend.status, 200);
+    const resendData = await okResend.json();
+    assert.equal(resendData.emailSent, true);
+    assert.equal(oobCalls.length, 2);
+  });
+
+  // Case 2: Branded HTML email delivery when mailer is configured
+  const sentEmails: Array<{ to: string[]; subject: string; html: string; direct?: boolean }> = [];
+  const appWithBrandedMailer = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+    dispatchEmail: async (params) => {
+      sentEmails.push(params);
+      return { successes: 1, failures: 0, sent: true, provider: 'gmail' };
+    },
+  });
+
+  await withServer(appWithBrandedMailer, async (base) => {
+    const inviteRes = await fetch(`${base}/api/admin/users/invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Second Staff', email: 'second@gmail.com' }),
+    });
+    assert.equal(inviteRes.status, 201);
+    const inviteData = await inviteRes.json();
+    assert.equal(inviteData.emailSent, true);
+    assert.equal(inviteData.deliveryMethod, 'branded_email');
+    assert.ok(String(inviteData.setupLink || '').includes('resetPassword'));
+    assert.equal(sentEmails.length, 1);
+    assert.deepEqual(sentEmails[0].to, ['second@gmail.com']);
+    assert.equal(sentEmails[0].direct, true);
+    assert.ok(sentEmails[0].html.includes('Second Staff'));
+    assert.ok(sentEmails[0].html.includes('Official Staff Invitation'));
+    assert.ok(sentEmails[0].html.includes('Set Your Password'));
+    assert.ok(sentEmails[0].html.includes('https://www.sohibulminsorclassic.com/new_logo.png'));
+    assert.ok(!sentEmails[0].html.includes('Unsubscribe from our newsletter'));
+  });
+});
+
+test('Public newsletter subscribe sends direct branded welcome email, supports unsubscribe, and reactivates on re-subscribe', async () => {
+  const db = createMockDb({});
+  const auth = createMockAuth({});
+  const sentEmails: Array<{ to: string[]; subject: string; html: string; direct?: boolean }> = [];
+
+  const app = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+    dispatchEmail: async (params) => {
+      sentEmails.push(params);
+      return { successes: 1, failures: 0, sent: true, provider: 'resend' };
+    },
+  });
+
+  await withServer(app, async (base) => {
+    // 1. Initial subscribe
+    const sub1 = await fetch(`${base}/api/public/subscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'Traveler@Gmail.com' }),
+    });
+    assert.equal(sub1.status, 200);
+    const sub1Data = await sub1.json();
+    assert.equal(sub1Data.success, true);
+    assert.equal(sub1Data.alreadySubscribed, false);
+    assert.equal(sub1Data.welcomeEmailSent, true);
+    assert.equal(sentEmails.length, 1);
+    assert.deepEqual(sentEmails[0].to, ['traveler@gmail.com']);
+    assert.equal(sentEmails[0].direct, true);
+    assert.ok(sentEmails[0].html.includes('https://www.sohibulminsorclassic.com/new_logo.png'));
+    assert.ok(sentEmails[0].html.includes('https://www.sohibulminsorclassic.com/unsubscribe?email=traveler%40gmail.com'));
+
+    // 2. Duplicate subscribe while active does not resend email
+    const sub2 = await fetch(`${base}/api/public/subscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'traveler@gmail.com' }),
+    });
+    assert.equal(sub2.status, 200);
+    const sub2Data = await sub2.json();
+    assert.equal(sub2Data.alreadySubscribed, true);
+    assert.equal(sentEmails.length, 1);
+
+    // 3. Unsubscribe updates Firestore status to Unsubscribed
+    const unsub = await fetch(`${base}/api/public/unsubscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'traveler@gmail.com' }),
+    });
+    assert.equal(unsub.status, 200);
+    const afterUnsub = await db.collection('subscribers').where('email', '==', 'traveler@gmail.com').get();
+    assert.equal(afterUnsub.docs.length, 1);
+    assert.equal(afterUnsub.docs[0].data().status, 'Unsubscribed');
+
+    // 4. Re-subscribing reactivates subscriber to Active and sends welcome email again
+    const resub = await fetch(`${base}/api/public/subscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'traveler@gmail.com' }),
+    });
+    assert.equal(resub.status, 200);
+    const resubData = await resub.json();
+    assert.equal(resubData.alreadySubscribed, false);
+    assert.equal(resubData.welcomeEmailSent, true);
+    assert.equal(sentEmails.length, 2);
+    const afterResub = await db.collection('subscribers').where('email', '==', 'traveler@gmail.com').get();
+    assert.equal(afterResub.docs[0].data().status, 'Active');
+
+    // 5. Invalid email rejected on unsubscribe
+    const badUnsub = await fetch(`${base}/api/public/unsubscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'not-an-email' }),
+    });
+    assert.equal(badUnsub.status, 400);
+  });
+});
+
+
+

@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { ArrowRight, Star, CheckCircle, Quote, MapPin, Search, Mail, Phone } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../lib/apiClient';
+import TrustedPartnersSection from '../components/TrustedPartnersSection';
 
 const BACKGROUND_IMAGES = [
   "/bg.jpg",
@@ -250,6 +251,9 @@ export default function HomePage() {
           </div>
         </div>
       </section>
+
+      {/* Our Trusted Partners & Clients */}
+      <TrustedPartnersSection />
 
       {/* Testimonials */}
       <section className="py-24 bg-gray-50">

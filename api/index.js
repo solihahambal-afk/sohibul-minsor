@@ -15,6 +15,22 @@ import {
 } from "firebase-admin/app";
 import { getAuth as getFirebaseAdminAuth } from "firebase-admin/auth";
 import { getFirestore as getFirebaseAdminFirestore } from "firebase-admin/firestore";
+
+// firebase-applet-config.json
+var firebase_applet_config_default = {
+  projectId: "sohibul-minsor-classic",
+  appId: "1:746643541652:web:258b5160c6ffee86822e81",
+  apiKey: "AIzaSyBzlcXWpg-diY1TpxkLoUo9U9QodhG2xi8",
+  authDomain: "sohibul-minsor-classic.firebaseapp.com",
+  firestoreDatabaseId: "ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23",
+  storageBucket: "sohibul-minsor-classic.firebasestorage.app",
+  messagingSenderId: "746643541652",
+  measurementId: "",
+  oAuthClientId: "746643541652-q5cqvpcbhnivhd83g2tchpcnm9eoscrj.apps.googleusercontent.com",
+  recaptchaSiteKey: ""
+};
+
+// server/firebaseAdmin.ts
 var FirebaseAdminConfigError = class extends Error {
   constructor(message) {
     super(message);
@@ -23,8 +39,9 @@ var FirebaseAdminConfigError = class extends Error {
   }
 };
 var DEFAULT_FIREBASE_CONFIG = {
-  projectId: "sohibul-minsor-classic",
-  firestoreDatabaseId: "ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23"
+  projectId: firebase_applet_config_default.projectId || "sohibul-minsor-classic",
+  firestoreDatabaseId: firebase_applet_config_default.firestoreDatabaseId || "ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23",
+  apiKey: firebase_applet_config_default.apiKey
 };
 function loadFirebaseConfig(cwd = process.cwd()) {
   const candidates = [path.join(cwd, "firebase-applet-config.json")];
@@ -196,6 +213,7 @@ function resolveUserProfileDocs(docs, uid) {
 function createApiApp(deps = {}) {
   const resolveAdminServices = deps.getAdminServices ?? getAdminServices;
   const resolveFirebaseConfig = deps.loadFirebaseConfig ?? loadFirebaseConfig;
+  const fetchFn = deps.fetchImpl ?? fetch;
   const app = express();
   app.set("trust proxy", 1);
   app.use(
@@ -348,6 +366,122 @@ function createApiApp(deps = {}) {
       return res.status(500).json({ error: "Could not load administrator accounts." });
     }
   });
+  const sendFirebasePasswordSetupEmail = async (email, continueUrl) => {
+    const cfg = resolveFirebaseConfig();
+    const apiKey = String(cfg.apiKey || "").trim();
+    if (!apiKey) return false;
+    const sendRequest = async (includeContinueUrl) => {
+      const payload = { requestType: "PASSWORD_RESET", email };
+      if (includeContinueUrl && continueUrl) {
+        payload.continueUrl = continueUrl;
+      }
+      const resp = await fetchFn(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      return resp.ok;
+    };
+    if (await sendRequest(true)) return true;
+    return sendRequest(false);
+  };
+  const deliverAdminInvitationEmail = async ({
+    email,
+    name,
+    continueUrl,
+    services,
+    alreadySentAuthEmail = false
+  }) => {
+    const hasCustomMailer = Boolean(
+      deps.dispatchEmail || process.env.RESEND_API_KEY || process.env.GMAIL_APP_PASSWORD || process.env.SMTP_USER && process.env.SMTP_PASS
+    );
+    let generatedLink = null;
+    if (hasCustomMailer) {
+      try {
+        generatedLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+        const inviteHtml = generateEmailTemplate(
+          "Administrator Invitation \u2014 Sohibul Minsor Classic",
+          `
+            <p style="margin: 0 0 8px 0; font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: #b58932;">Official Staff Invitation</p>
+            <h1 style="margin: 0 0 20px 0; font-size: 24px; line-height: 1.3; color: #101927; font-weight: 700;">Welcome to the Admin Portal</h1>
+            <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.65; color: #334155;">Assalamu Alaikum <strong>${escapeHtml(name)}</strong>,</p>
+            <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.65; color: #334155;">
+              You have been invited to join the <strong>Sohibul Minsor Classic</strong> administration team. Your account has been prepared with the details below:
+            </p>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse: collapse; margin: 0 0 24px 0; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px;">
+              <tr>
+                <td style="padding: 12px 16px; font-size: 13px; color: #64748b; font-weight: 600; border-bottom: 1px solid #e2e8f0; width: 34%;">Assigned Role</td>
+                <td style="padding: 12px 16px; font-size: 14px; color: #101927; font-weight: 700; border-bottom: 1px solid #e2e8f0;">Admin</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; font-size: 13px; color: #64748b; font-weight: 600; border-bottom: 1px solid #e2e8f0;">Sign-In Email</td>
+                <td style="padding: 12px 16px; font-size: 14px; color: #101927; border-bottom: 1px solid #e2e8f0;">${escapeHtml(email)}</td>
+              </tr>
+              <tr>
+                <td style="padding: 12px 16px; font-size: 13px; color: #64748b; font-weight: 600;">Admin Portal</td>
+                <td style="padding: 12px 16px; font-size: 14px;"><a href="${escapeHtml(continueUrl)}" style="color: #b58932; text-decoration: none; font-weight: 600;">${escapeHtml(continueUrl)}</a></td>
+              </tr>
+            </table>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 26px 0;">
+              <tr>
+                <td align="center">
+                  <a href="${escapeHtml(generatedLink)}" style="display: inline-block; background-color: #cca352; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 700; padding: 14px 28px; border-radius: 8px; letter-spacing: 0.2px;">
+                    Set Your Password &amp; Activate Account
+                  </a>
+                </td>
+              </tr>
+            </table>
+            <div style="background-color: #fffbeb; border-left: 4px solid #cca352; padding: 14px 16px; border-radius: 6px; margin: 0 0 22px 0;">
+              <p style="margin: 0 0 6px 0; font-size: 13px; font-weight: 700; color: #92400e;">How to get started</p>
+              <ol style="margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; color: #78350f;">
+                <li>Click the gold button above to create a secure password.</li>
+                <li>Go to the Admin Portal and sign in using <strong>${escapeHtml(email)}</strong>.</li>
+                <li>Your Admin access will activate automatically on your first sign-in.</li>
+              </ol>
+            </div>
+            <p style="margin: 0 0 12px 0; font-size: 12px; line-height: 1.6; color: #64748b;">
+              For your security, this private setup link expires automatically. If you were not expecting this invitation, you can safely ignore this message.
+            </p>
+            <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #94a3b8; word-break: break-all;">
+              Button not working? Copy and paste this link into your browser:<br/>
+              <a href="${escapeHtml(generatedLink)}" style="color: #64748b;">${escapeHtml(generatedLink)}</a>
+            </p>
+          `,
+          { includeUnsubscribe: false }
+        );
+        const result = await dispatchEmail({
+          to: [email],
+          subject: "Admin Invitation \u2014 Sohibul Minsor Classic",
+          html: inviteHtml,
+          direct: true
+        });
+        if (result.sent) {
+          return { emailSent: true, deliveryMethod: "branded_email", setupLink: generatedLink };
+        }
+      } catch (mailError) {
+        console.error("Branded invitation email delivery failed, falling back to auth email:", mailError?.message || mailError);
+      }
+    }
+    if (alreadySentAuthEmail) {
+      return { emailSent: true, deliveryMethod: "auth_email", setupLink: null };
+    }
+    try {
+      const authEmailSent = await sendFirebasePasswordSetupEmail(email, continueUrl);
+      if (authEmailSent) {
+        return { emailSent: true, deliveryMethod: "auth_email", setupLink: null };
+      }
+    } catch (authEmailError) {
+      console.error("Direct password setup email failed:", authEmailError?.message || authEmailError);
+    }
+    if (!generatedLink) {
+      try {
+        generatedLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+      } catch {
+        generatedLink = null;
+      }
+    }
+    return { emailSent: false, deliveryMethod: "manual_link", setupLink: generatedLink };
+  };
   app.post("/api/admin/users/invite", requireAdmin, async (req, res) => {
     let createdUid = null;
     let createdViaAdminAuth = false;
@@ -366,9 +500,8 @@ function createApiApp(deps = {}) {
       }
       const services = resolveAdminServices();
       const temporaryPassword = randomBytes(48).toString("base64url");
-      const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || "https://sohibulminsorclassic.com/smc-dashboard";
-      let setupLink = null;
-      let emailSent = false;
+      const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || "https://www.sohibulminsorclassic.com/smc-dashboard";
+      let alreadySentAuthEmail = false;
       try {
         try {
           await services.auth.getUserByEmail(email);
@@ -379,14 +512,13 @@ function createApiApp(deps = {}) {
         const invitedUser = await services.auth.createUser({ email, displayName: name, password: temporaryPassword, emailVerified: false, disabled: false });
         createdUid = invitedUser.uid;
         createdViaAdminAuth = true;
-        setupLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
       } catch (adminAuthError) {
         const msg = String(adminAuthError?.message || "");
         const isCrossProjectAuthError = adminAuthError?.code === "auth/internal-error" || msg.includes("SERVICE_DISABLED") || msg.includes("PERMISSION_DENIED") || msg.includes("Identity Toolkit API");
         if (!isCrossProjectAuthError) throw adminAuthError;
         const cfg = resolveFirebaseConfig();
         if (!cfg.apiKey) throw adminAuthError;
-        const signUpResp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`, {
+        const signUpResp = await fetchFn(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${cfg.apiKey}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email, password: temporaryPassword, returnSecureToken: true })
@@ -400,12 +532,7 @@ function createApiApp(deps = {}) {
           throw new Error(reason || "Could not create administrator account.");
         }
         createdUid = String(signUpPayload.localId);
-        const resetResp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${cfg.apiKey}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ requestType: "PASSWORD_RESET", email })
-        });
-        emailSent = resetResp.ok;
+        alreadySentAuthEmail = await sendFirebasePasswordSetupEmail(email, continueUrl);
       }
       const profileRef = ctx.db.collection("users").doc(createdUid);
       const auditRef = ctx.db.collection("admin_audit_logs").doc();
@@ -431,7 +558,22 @@ function createApiApp(deps = {}) {
         createdAt: FieldValue.serverTimestamp()
       });
       await batch.commit();
-      return res.status(201).json({ success: true, email, name, role: "Admin", setupLink, emailSent });
+      const delivery = await deliverAdminInvitationEmail({
+        email,
+        name,
+        continueUrl,
+        services,
+        alreadySentAuthEmail
+      });
+      return res.status(201).json({
+        success: true,
+        email,
+        name,
+        role: "Admin",
+        setupLink: delivery.setupLink,
+        emailSent: delivery.emailSent,
+        deliveryMethod: delivery.deliveryMethod
+      });
     } catch (error) {
       if (createdUid && createdViaAdminAuth) {
         try {
@@ -443,6 +585,52 @@ function createApiApp(deps = {}) {
       if (error?.code === "auth/email-already-exists") return res.status(409).json({ error: "An account already exists for this email address." });
       console.error("Administrator invitation failed:", error);
       return res.status(500).json({ error: "Could not create the administrator invitation. Please try again." });
+    }
+  });
+  app.post("/api/admin/users/:uid/resend-invite", requireAdmin, async (req, res) => {
+    try {
+      const ctx = req.adminContext;
+      if (ctx.role !== "Super Admin") {
+        return res.status(403).json({ error: "Only a Super Admin can resend administrator invitations." });
+      }
+      const targetUid = String(req.params.uid || "").trim();
+      if (!targetUid) return res.status(400).json({ error: "Invalid user ID." });
+      const matches = await ctx.db.collection("users").where("id", "==", targetUid).get();
+      const { primary: profile, isSuspended } = resolveUserProfileDocs(matches.docs, targetUid);
+      if (!profile) return res.status(404).json({ error: "Administrator account not found." });
+      if (isSuspended || profile.invitationStatus !== "pending") {
+        return res.status(409).json({ error: "Only pending administrator invitations can be resent." });
+      }
+      const email = String(profile.email || "").trim().toLowerCase();
+      const name = String(profile.name || profile.full_name || "Administrator").trim();
+      if (!email) return res.status(400).json({ error: "This account does not have an email address." });
+      const services = resolveAdminServices();
+      const continueUrl = process.env.ADMIN_INVITE_CONTINUE_URL || "https://www.sohibulminsorclassic.com/smc-dashboard";
+      const delivery = await deliverAdminInvitationEmail({
+        email,
+        name,
+        continueUrl,
+        services
+      });
+      await ctx.db.collection("admin_audit_logs").doc().set({
+        action: "administrator_invitation_resent",
+        actorUid: ctx.uid,
+        targetUid,
+        deliveryMethod: delivery.deliveryMethod,
+        emailSent: delivery.emailSent,
+        createdAt: FieldValue.serverTimestamp()
+      });
+      return res.json({
+        success: true,
+        email,
+        name,
+        emailSent: delivery.emailSent,
+        deliveryMethod: delivery.deliveryMethod,
+        setupLink: delivery.setupLink
+      });
+    } catch (error) {
+      console.error("Could not resend administrator invitation:", error);
+      return res.status(500).json({ error: "Could not resend the administrator invitation. Please try again." });
     }
   });
   app.get("/api/admin/customers", requireAdmin, async (req, res) => {
@@ -642,24 +830,29 @@ function createApiApp(deps = {}) {
         status: "Unread",
         created_at: (/* @__PURE__ */ new Date()).toISOString()
       });
-      void dispatchEmail({
-        to: ["info@sohibulminsorclassic.com"],
-        subject: `New Contact Message: ${subject}`,
-        html: generateEmailTemplate("New Contact Message", `
-          <h1>New Contact Message</h1>
-          <p>You have received a new message from the website contact form.</p>
-          <table class="data-table">
-            <tr><th>Name</th><td>${escapeHtml(name)}</td></tr>
-            <tr><th>Email</th><td>${escapeHtml(email)}</td></tr>
-            <tr><th>Phone</th><td>${escapeHtml(phone || "N/A")}</td></tr>
-            <tr><th>Service</th><td>${escapeHtml(subject)}</td></tr>
-          </table>
-          <h2>Message Content</h2>
-          <div style="background-color: #f8fafc; padding: 20px; border-radius: 8px; border-left: 4px solid #cca352; margin-top:10px;">
-            ${escapeHtml(message).replace(/\n/g, "<br/>")}
-          </div>
-        `)
-      }).catch((err) => console.error("Contact notification email failed:", err?.message || err));
+      try {
+        await dispatchEmail({
+          to: ["info@sohibulminsorclassic.com"],
+          subject: `New Contact Message: ${subject}`,
+          direct: true,
+          html: generateEmailTemplate("New Contact Message", `
+            <h1>New Contact Message</h1>
+            <p>You have received a new message from the website contact form.</p>
+            <table class="data-table">
+              <tr><th>Name</th><td>${escapeHtml(name)}</td></tr>
+              <tr><th>Email</th><td>${escapeHtml(email)}</td></tr>
+              <tr><th>Phone</th><td>${escapeHtml(phone || "N/A")}</td></tr>
+              <tr><th>Service</th><td>${escapeHtml(subject)}</td></tr>
+            </table>
+            <h2>Message Content</h2>
+            <div style="background-color: #f8fafc; padding: 20px; border-radius: 8px; border-left: 4px solid #cca352; margin-top:10px;">
+              ${escapeHtml(message).replace(/\n/g, "<br/>")}
+            </div>
+          `, { includeUnsubscribe: false })
+        });
+      } catch (err) {
+        console.error("Contact notification email failed:", err?.message || err);
+      }
       return res.status(201).json({ success: true });
     } catch (error) {
       console.error("Public contact submission failed:", error);
@@ -679,39 +872,109 @@ function createApiApp(deps = {}) {
         return res.status(400).json({ error: "Enter a valid email address." });
       }
       const db = resolveAdminServices().db;
-      const existing = await db.collection("subscribers").where("email", "==", email).limit(1).get();
-      if (!existing.empty) return res.json({ success: true, alreadySubscribed: true });
-      const subscriberId = createHash("sha256").update(email).digest("hex");
-      const subscriberRef = db.collection("subscribers").doc(subscriberId);
+      const existing = await db.collection("subscribers").where("email", "==", email).get();
       let alreadySubscribed = false;
-      try {
-        await subscriberRef.create({
-          email,
-          name: "",
-          status: "Active",
-          created_at: (/* @__PURE__ */ new Date()).toISOString()
-        });
-      } catch (writeError) {
-        if (writeError?.code !== 6 && writeError?.code !== "already-exists") throw writeError;
-        alreadySubscribed = true;
+      if (!existing.empty) {
+        const hasActive = existing.docs.some((doc) => doc.data()?.status !== "Unsubscribed");
+        if (hasActive) {
+          return res.json({ success: true, alreadySubscribed: true });
+        }
+        await Promise.all(
+          existing.docs.map(
+            (doc) => doc.ref.update({
+              status: "Active",
+              resubscribedAt: (/* @__PURE__ */ new Date()).toISOString()
+            })
+          )
+        );
+      } else {
+        const subscriberId = createHash("sha256").update(email).digest("hex");
+        const subscriberRef = db.collection("subscribers").doc(subscriberId);
+        try {
+          await subscriberRef.create({
+            email,
+            name: "",
+            status: "Active",
+            created_at: (/* @__PURE__ */ new Date()).toISOString()
+          });
+        } catch (writeError) {
+          if (writeError?.code !== 6 && writeError?.code !== "already-exists") throw writeError;
+          alreadySubscribed = true;
+        }
       }
+      let welcomeEmailSent = false;
       if (!alreadySubscribed) {
-        void dispatchEmail({
-          to: [email],
-          subject: "Welcome to Sohibul Minsor Classic!",
-          html: generateEmailTemplate("Welcome to Sohibul Minsor Classic!", `
-            <h1>Welcome to Our Community!</h1>
-            <p>Thank you for subscribing to the Sohibul Minsor Classic newsletter.</p>
-            <p>We are thrilled to have you with us. You will now receive exclusive updates on our premium travel packages, Hajj &amp; Umrah services, scholarships, and special offers.</p>
-            <p>If you have any questions, feel free to reply to this email or contact our support team.</p>
-            <center><a href="https://sohibulminsorclassic.com" class="btn">Explore Our Services</a></center>
-          `)
-        }).catch((err) => console.error("Welcome email failed:", err?.message || err));
+        const unsubscribeUrl = `https://www.sohibulminsorclassic.com/unsubscribe?email=${encodeURIComponent(email)}`;
+        try {
+          const emailResult = await dispatchEmail({
+            to: [email],
+            subject: "Welcome to Sohibul Minsor Classic!",
+            direct: true,
+            html: generateEmailTemplate(
+              "Welcome to Sohibul Minsor Classic!",
+              `
+                <p style="margin: 0 0 8px 0; font-size: 12px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: #b58932;">Newsletter Subscription Confirmed</p>
+                <h1 style="margin: 0 0 18px 0; font-size: 24px; line-height: 1.3; color: #101927; font-weight: 700;">Welcome to Our Community!</h1>
+                <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.65; color: #334155;">Assalamu Alaikum,</p>
+                <p style="margin: 0 0 16px 0; font-size: 15px; line-height: 1.65; color: #334155;">
+                  Thank you for subscribing to the <strong>Sohibul Minsor Classic</strong> newsletter. You will now receive curated updates on our Hajj &amp; Umrah packages, travel offers, international scholarships, and agency announcements.
+                </p>
+                <p style="margin: 0 0 22px 0; font-size: 15px; line-height: 1.65; color: #334155;">
+                  If you ever have questions about any of our services, simply reply to this email or contact our office directly.
+                </p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin: 24px 0 8px 0;">
+                  <tr>
+                    <td align="center">
+                      <a href="https://www.sohibulminsorclassic.com/services" style="display: inline-block; background-color: #cca352; color: #ffffff; text-decoration: none; font-size: 15px; font-weight: 700; padding: 14px 28px; border-radius: 8px; letter-spacing: 0.2px;">
+                        Explore Our Services
+                      </a>
+                    </td>
+                  </tr>
+                </table>
+              `,
+              { includeUnsubscribe: true, unsubscribeUrl }
+            )
+          });
+          welcomeEmailSent = emailResult.sent;
+        } catch (err) {
+          console.error("Welcome email failed:", err?.message || err);
+        }
       }
-      return res.json({ success: true, alreadySubscribed });
+      return res.json({ success: true, alreadySubscribed, welcomeEmailSent });
     } catch (error) {
       console.error("Public newsletter subscription failed:", error);
       return res.status(503).json({ error: "Subscription is temporarily unavailable. Please try again later." });
+    }
+  });
+  const unsubscribeAttempts = /* @__PURE__ */ new Map();
+  app.post("/api/public/unsubscribe", async (req, res) => {
+    try {
+      const ip = req.ip || req.socket.remoteAddress || "unknown";
+      if (!checkRateLimit(unsubscribeAttempts, ip, 10, 15 * 60 * 1e3)) {
+        return res.status(429).json({ error: "Too many requests. Please wait a moment and try again." });
+      }
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const email = String(body.email || "").trim().toLowerCase();
+      if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: "Enter a valid email address." });
+      }
+      const db = resolveAdminServices().db;
+      const matches = await db.collection("subscribers").where("email", "==", email).get();
+      if (!matches.empty) {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await Promise.all(
+          matches.docs.map(
+            (doc) => doc.ref.update({
+              status: "Unsubscribed",
+              unsubscribedAt: nowIso
+            })
+          )
+        );
+      }
+      return res.json({ success: true });
+    } catch (error) {
+      console.error("Public newsletter unsubscribe failed:", error);
+      return res.status(503).json({ error: "Could not update your newsletter preference right now. Please try again later." });
     }
   });
   const trackingAttempts = /* @__PURE__ */ new Map();
@@ -861,93 +1124,151 @@ function createApiApp(deps = {}) {
       return res.status(500).json({ error: "Could not moderate this customer review." });
     }
   });
-  const generateEmailTemplate = (title, contentHtml) => {
+  const generateEmailTemplate = (title, contentHtml, options = {}) => {
+    const includeUnsubscribe = options.includeUnsubscribe !== false;
+    const unsubscribeUrl = options.unsubscribeUrl || "https://www.sohibulminsorclassic.com/unsubscribe";
+    const logoUrl = "https://www.sohibulminsorclassic.com/new_logo.png";
     return `
   <!DOCTYPE html>
-  <html>
+  <html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>${escapeHtml(title)}</title>
     <style>
-      body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f4f4f5; margin: 0; padding: 0; }
-      .container { max-width: 600px; margin: 40px auto; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
-      .header { background-color: #1a2332; padding: 30px 40px; text-align: center; }
-      .header img { height: 60px; max-width: 100%; }
-      .content { padding: 40px; color: #3f3f46; line-height: 1.6; font-size: 16px; }
-      .content h1 { color: #1a2332; font-size: 24px; margin-top: 0; margin-bottom: 24px; font-weight: 600; }
-      .content h2 { color: #cca352; font-size: 20px; margin-top: 0; margin-bottom: 16px; font-weight: 500; }
-      .footer { background-color: #f8fafc; padding: 30px 40px; text-align: center; border-top: 1px solid #e2e8f0; }
-      .footer p { color: #64748b; font-size: 14px; margin: 0 0 10px 0; }
-      .footer a { color: #cca352; text-decoration: none; font-weight: 500; }
-      .btn { display: inline-block; background-color: #cca352; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; margin-top: 20px; }
+      body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; background-color: #f1f5f9; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+      .container { max-width: 600px; margin: 32px auto; background-color: #ffffff; border-radius: 14px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06); }
+      .header { background-color: #101927; border-top: 4px solid #cca352; padding: 28px 36px; text-align: center; }
+      .header img { height: 56px; max-width: 180px; margin-bottom: 10px; }
+      .content { padding: 36px; color: #334155; line-height: 1.65; font-size: 15px; }
+      .content h1 { color: #101927; font-size: 24px; margin-top: 0; margin-bottom: 20px; font-weight: 700; }
+      .content h2 { color: #b58932; font-size: 19px; margin-top: 0; margin-bottom: 14px; font-weight: 600; }
+      .footer { background-color: #f8fafc; padding: 26px 36px; text-align: center; border-top: 1px solid #e2e8f0; }
+      .footer p { color: #64748b; font-size: 13px; margin: 0 0 8px 0; line-height: 1.5; }
+      .footer a { color: #b58932; text-decoration: none; font-weight: 600; }
+      .btn { display: inline-block; background-color: #cca352; color: #ffffff !important; padding: 13px 26px; text-decoration: none; border-radius: 8px; font-weight: 700; margin-top: 16px; }
       table.data-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
       table.data-table th, table.data-table td { padding: 12px; text-align: left; border-bottom: 1px solid #e2e8f0; }
-      table.data-table th { background-color: #f8fafc; color: #475569; font-weight: 600; width: 30%; }
+      table.data-table th { background-color: #f8fafc; color: #475569; font-weight: 600; width: 32%; }
       .img-featured { width: 100%; max-height: 300px; object-fit: cover; border-radius: 8px; margin-bottom: 20px; }
     </style>
   </head>
-  <body>
-    <div class="container">
-      <div class="header">
-        <h1 style="color:#cca352; margin:0; font-size: 28px; letter-spacing: 1px;">Sohibul Minsor Classic</h1>
+  <body style="margin: 0; padding: 16px; background-color: #f1f5f9; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;">
+    <div class="container" style="max-width: 600px; margin: 16px auto; background-color: #ffffff; border-radius: 14px; overflow: hidden; border: 1px solid #e2e8f0;">
+      <div class="header" style="background-color: #101927; border-top: 4px solid #cca352; padding: 28px 36px; text-align: center;">
+        <img src="${logoUrl}" alt="Sohibul Minsor Classic" height="56" style="display: block; height: 56px; width: auto; margin: 0 auto 12px auto;" />
+        <div style="color: #cca352; margin: 0; font-size: 22px; font-weight: 700; letter-spacing: 0.8px;">SOHIBUL MINSOR CLASSIC</div>
+        <div style="color: #cbd5e1; margin-top: 6px; font-size: 11px; letter-spacing: 1.8px; text-transform: uppercase;">Travels &bull; Tours &bull; Hajj &amp; Umrah &bull; Consulting</div>
       </div>
-      <div class="content">
+      <div class="content" style="padding: 36px; color: #334155; line-height: 1.65; font-size: 15px;">
         ${contentHtml}
       </div>
-      <div class="footer">
-        <p>&copy; ${(/* @__PURE__ */ new Date()).getFullYear()} Sohibul Minsor Classic Ltd. All rights reserved.</p>
-        <p>Shop B3, Emirate Plaza, Opposite Abanik Filling Station, Saw Mill Area, Ilorin, Kwara State, Nigeria.</p>
-        <p><a href="https://sohibulminsorclassic.com">www.sohibulminsorclassic.com</a> | <a href="mailto:info@sohibulminsorclassic.com">info@sohibulminsorclassic.com</a></p>
-        <p style="margin-top: 15px; font-size: 12px;">
-          <a href="https://sohibulminsorclassic.com/unsubscribe" style="color: #94a3b8; text-decoration: underline;">Unsubscribe from our newsletter</a>
+      <div class="footer" style="background-color: #f8fafc; padding: 26px 36px; text-align: center; border-top: 1px solid #e2e8f0;">
+        <p style="color: #475569; font-size: 13px; font-weight: 600; margin: 0 0 6px 0;">&copy; ${(/* @__PURE__ */ new Date()).getFullYear()} Sohibul Minsor Classic Ltd. All rights reserved.</p>
+        <p style="color: #64748b; font-size: 12px; margin: 0 0 8px 0;">Shop B3, Emirate Plaza, Opposite Abanik Filling Station, Saw Mill Area, Ilorin, Kwara State, Nigeria.</p>
+        <p style="color: #64748b; font-size: 12px; margin: 0;">
+          <a href="https://www.sohibulminsorclassic.com" style="color: #b58932; text-decoration: none; font-weight: 600;">www.sohibulminsorclassic.com</a>
+          &nbsp;|&nbsp;
+          <a href="mailto:info@sohibulminsorclassic.com" style="color: #b58932; text-decoration: none; font-weight: 600;">info@sohibulminsorclassic.com</a>
         </p>
+        ${includeUnsubscribe ? `
+        <p style="margin-top: 14px; font-size: 11px; color: #94a3b8;">
+          <a href="${escapeHtml(unsubscribeUrl)}" style="color: #94a3b8; text-decoration: underline;">Unsubscribe from our newsletter</a>
+        </p>` : ""}
       </div>
     </div>
   </body>
   </html>
   `;
   };
-  const dispatchEmail = async ({ to, subject, html }) => {
+  const dispatchEmail = async ({
+    to,
+    subject,
+    html,
+    direct = false
+  }) => {
+    if (deps.dispatchEmail) {
+      return deps.dispatchEmail({ to, subject, html, direct });
+    }
     const validRecipients = to.map((item) => String(item || "").trim().toLowerCase()).filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(item));
-    if (validRecipients.length === 0) return { successes: 0, failures: 0 };
+    if (validRecipients.length === 0) return { successes: 0, failures: 0, sent: false, provider: "none" };
+    let lastError = null;
     if (process.env.RESEND_API_KEY) {
-      const { Resend } = await import("resend");
-      const resend = new Resend(process.env.RESEND_API_KEY);
-      const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
-      let successes = 0;
-      const chunkSize = 50;
-      for (let i = 0; i < validRecipients.length; i += chunkSize) {
-        const chunk = validRecipients.slice(i, i + chunkSize);
-        await resend.emails.send({
-          from: `Sohibul Minsor Classic <${fromEmail}>`,
-          to: fromEmail,
-          bcc: chunk,
+      try {
+        const { Resend } = await import("resend");
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        const fromEmail = process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
+        if (direct && validRecipients.length === 1) {
+          const resp = await resend.emails.send({
+            from: `Sohibul Minsor Classic <${fromEmail}>`,
+            to: [validRecipients[0]],
+            subject,
+            html
+          });
+          if (resp?.error) {
+            throw new Error(resp.error.message || "Resend email delivery failed.");
+          }
+          return { successes: 1, failures: 0, sent: true, provider: "resend" };
+        }
+        let successes = 0;
+        const chunkSize = 50;
+        for (let i = 0; i < validRecipients.length; i += chunkSize) {
+          const chunk = validRecipients.slice(i, i + chunkSize);
+          const resp = await resend.emails.send({
+            from: `Sohibul Minsor Classic <${fromEmail}>`,
+            to: fromEmail,
+            bcc: chunk,
+            subject,
+            html
+          });
+          if (resp?.error) {
+            throw new Error(resp.error.message || "Resend bulk email delivery failed.");
+          }
+          successes += chunk.length;
+        }
+        return { successes, failures: 0, sent: successes > 0, provider: "resend" };
+      } catch (resendError) {
+        lastError = resendError;
+        console.error("Resend delivery failed, attempting SMTP/Gmail fallback if configured:", resendError?.message || resendError);
+      }
+    }
+    const smtpUser = (process.env.GMAIL_USER || process.env.SMTP_USER || "").trim();
+    const smtpPass = (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || "").trim();
+    if (smtpUser && smtpPass) {
+      const nodemailer = (await import("nodemailer")).default;
+      const smtpHost = (process.env.SMTP_HOST || "").trim();
+      const smtpPort = Number(process.env.SMTP_PORT || 465);
+      const transporter = smtpHost ? nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: { user: smtpUser, pass: smtpPass }
+      }) : nodemailer.createTransport({
+        service: "gmail",
+        auth: { user: smtpUser, pass: smtpPass }
+      });
+      if (direct && validRecipients.length === 1) {
+        await transporter.sendMail({
+          from: `"Sohibul Minsor Classic" <${smtpUser}>`,
+          to: validRecipients[0],
           subject,
           html
         });
-        successes += chunk.length;
+      } else {
+        await transporter.sendMail({
+          from: `"Sohibul Minsor Classic" <${smtpUser}>`,
+          to: smtpUser,
+          bcc: validRecipients,
+          subject,
+          html
+        });
       }
-      return { successes, failures: 0 };
+      return { successes: validRecipients.length, failures: 0, sent: true, provider: "gmail" };
     }
-    const gmailUser = process.env.GMAIL_USER || "info@sohibulminsorclassic.com";
-    const gmailPass = process.env.GMAIL_APP_PASSWORD;
-    if (gmailUser && gmailPass) {
-      const nodemailer = (await import("nodemailer")).default;
-      const transporter = nodemailer.createTransport({
-        service: "gmail",
-        auth: { user: gmailUser, pass: gmailPass }
-      });
-      await transporter.sendMail({
-        from: `"Sohibul Minsor Classic" <${gmailUser}>`,
-        to: gmailUser,
-        bcc: validRecipients,
-        subject,
-        html
-      });
-      return { successes: validRecipients.length, failures: 0 };
+    if (lastError) {
+      throw lastError;
     }
-    return { successes: validRecipients.length, failures: 0 };
+    return { successes: 0, failures: 0, sent: false, provider: "none" };
   };
   app.post("/api/functions/:functionName", requireAdmin, async (req, res) => {
     try {

@@ -22,3 +22,31 @@ html {
   scroll-behavior: smooth;
 }
 @custom-variant dark (&:where(.dark, .dark *));
+
+@keyframes partner-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.partner-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: partner-marquee 30s linear infinite;
+  will-change: transform;
+}
+
+.partner-marquee-group:hover .partner-marquee-track,
+.partner-marquee-group:focus-within .partner-marquee-track {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .partner-marquee-track {
+    animation: none;
+  }
+}
+

@@ -26,6 +26,7 @@ import AdminUsers from './pages/admin/AdminUsers';
 import ResetPassword from './pages/ResetPassword';
 import AdminCustomers from './pages/admin/AdminCustomers';
 import TrackServicePage from './pages/TrackServicePage';
+import UnsubscribePage from './pages/UnsubscribePage';
 import LoadingScreen from './components/LoadingScreen';
 
 const SuperAdminRoute = ({ children }: { children: React.ReactNode }) => {
@@ -52,6 +53,7 @@ export default function App() {
             <Route path="news/:slug" element={<NewsDetailsPage />} />
             <Route path="contact" element={<ContactPage />} />
             <Route path="track-application" element={<TrackServicePage />} />
+            <Route path="unsubscribe" element={<UnsubscribePage />} />
           </Route>
 
           <Route path="/smc-dashboard" element={<AdminLogin />} />

@@ -11,6 +11,7 @@ import {
 } from 'firebase-admin/app';
 import { getAuth as getFirebaseAdminAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore as getFirebaseAdminFirestore, type Firestore } from 'firebase-admin/firestore';
+import bundledFirebaseConfig from '../firebase-applet-config.json' with { type: 'json' };
 
 export interface FirebaseAppletConfig {
   projectId?: string;
@@ -34,8 +35,11 @@ export class FirebaseAdminConfigError extends Error {
 }
 
 export const DEFAULT_FIREBASE_CONFIG: FirebaseAppletConfig = {
-  projectId: 'sohibul-minsor-classic',
-  firestoreDatabaseId: 'ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23',
+  projectId: bundledFirebaseConfig.projectId || 'sohibul-minsor-classic',
+  firestoreDatabaseId:
+    bundledFirebaseConfig.firestoreDatabaseId ||
+    'ai-studio-sohibulminsorcla-fa50c062-0168-452c-8692-fd3e5b9caf23',
+  apiKey: bundledFirebaseConfig.apiKey,
 };
 
 export function loadFirebaseConfig(cwd: string = process.cwd()): FirebaseAppletConfig {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'react-hot-toast';
-import { UserCircle, Shield, ShieldAlert, Copy, UserPlus } from 'lucide-react';
+import { UserCircle, Shield, ShieldAlert, Copy, UserPlus, Mail, CheckCircle2 } from 'lucide-react';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import { adminRequest } from '../../lib/customerApi';
 
@@ -11,6 +11,7 @@ export default function AdminUsers() {
   const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [isInviting, setIsInviting] = useState(false);
+  const [resendingUid, setResendingUid] = useState<string | null>(null);
   const [setupLink, setSetupLink] = useState('');
   const [invitedEmailNotice, setInvitedEmailNotice] = useState('');
 
@@ -30,6 +31,7 @@ export default function AdminUsers() {
   useEffect(() => {
     fetchUsers();
   }, []);
+
   const handleInvite = async (event: React.FormEvent) => {
     event.preventDefault();
     if (user?.role !== 'Super Admin') return;
@@ -41,12 +43,15 @@ export default function AdminUsers() {
         name: inviteName.trim(),
         email: inviteEmail.trim(),
       });
-      if (result.setupLink) {
+      if (result.emailSent) {
+        setInvitedEmailNotice(result.email);
+        if (result.setupLink) {
+          setSetupLink(result.setupLink);
+        }
+        toast.success(`Invitation and setup link emailed directly to ${result.email}.`);
+      } else if (result.setupLink) {
         setSetupLink(result.setupLink);
         toast.success('Admin account created. Copy the setup link and share it securely.');
-      } else {
-        setInvitedEmailNotice(result.email);
-        toast.success(`Admin account created and password setup email sent to ${result.email}.`);
       }
       setInviteName('');
       setInviteEmail('');
@@ -59,6 +64,34 @@ export default function AdminUsers() {
     }
   };
 
+  const handleResendInvite = async (targetUser: any) => {
+    if (user?.role !== 'Super Admin') return;
+    setResendingUid(targetUser.id);
+    setSetupLink('');
+    setInvitedEmailNotice('');
+    try {
+      const result = await adminRequest<{ setupLink?: string | null; emailSent?: boolean; email: string }>(
+        `/api/admin/users/${encodeURIComponent(targetUser.id)}/resend-invite`,
+        'POST'
+      );
+      if (result.emailSent) {
+        setInvitedEmailNotice(result.email);
+        if (result.setupLink) {
+          setSetupLink(result.setupLink);
+        }
+        toast.success(`Invitation email resent directly to ${result.email}.`);
+      } else if (result.setupLink) {
+        setSetupLink(result.setupLink);
+        toast.success('New setup link created. Copy and share it privately.');
+      }
+    } catch (error) {
+      console.error('Error resending invitation:', error);
+      toast.error(error instanceof Error ? error.message : 'Could not resend invitation');
+    } finally {
+      setResendingUid(null);
+    }
+  };
+
   const copySetupLink = async () => {
     try {
       await navigator.clipboard.writeText(setupLink);
@@ -68,15 +101,14 @@ export default function AdminUsers() {
     }
   };
 
-
   const handleRoleChange = async (userId: string, currentRole: string) => {
     if (userId === user?.id) {
       toast.error("You cannot change your own role.");
       return;
     }
-    
+
     const newRole = currentRole === 'Super Admin' ? 'Admin' : 'Super Admin';
-    
+
     try {
       await adminRequest(`/api/admin/users/${encodeURIComponent(userId)}/role`, 'PATCH', { role: newRole });
       toast.success(`Role updated to ${newRole}`);
@@ -104,31 +136,48 @@ export default function AdminUsers() {
         <section className="bg-white dark:bg-gray-800 shadow rounded-lg border border-gray-200 dark:border-gray-700 p-5 space-y-4">
           <div>
             <h3 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2"><UserPlus className="w-5 h-5" /> Invite an administrator</h3>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">New invitations are always assigned the Admin role. This action cannot create a Super Admin.</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">New invitations are always assigned the Admin role and the password setup link is emailed directly to the invited person.</p>
           </div>
           <form onSubmit={handleInvite} className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <input value={inviteName} onChange={(event) => setInviteName(event.target.value)} required minLength={2} maxLength={120} placeholder="Full name" className="rounded-md border border-gray-300 dark:border-gray-600 bg-transparent px-3 py-2 text-sm text-gray-900 dark:text-white" />
             <input type="email" value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} required maxLength={160} placeholder="Email address" className="rounded-md border border-gray-300 dark:border-gray-600 bg-transparent px-3 py-2 text-sm text-gray-900 dark:text-white" />
             <button type="submit" disabled={isInviting} className="inline-flex items-center justify-center gap-2 rounded-md bg-gold-600 px-4 py-2 text-sm font-semibold text-white hover:bg-gold-700 disabled:opacity-50">
-              <UserPlus className="w-4 h-4" /> {isInviting ? 'Creating...' : 'Create Admin Invitation'}
+              <Mail className="w-4 h-4" /> {isInviting ? 'Sending...' : 'Send Admin Invitation'}
             </button>
           </form>
-          {setupLink && (
+          {invitedEmailNotice && (
+            <div className="rounded-md border border-green-300 bg-green-50 dark:bg-green-900/20 dark:border-green-700 p-4 space-y-3">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-green-900 dark:text-green-200 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" /> Invitation email sent to {invitedEmailNotice}
+                </p>
+                <p className="text-xs text-green-800 dark:text-green-300">
+                  The password setup link has been emailed directly to <strong>{invitedEmailNotice}</strong> (ask them to check Inbox or Spam). Once they set their password and sign in at /smc-dashboard, their Admin account activates automatically.
+                </p>
+              </div>
+              {setupLink && (
+                <div className="pt-2 border-t border-green-200 dark:border-green-800 space-y-1.5">
+                  <p className="text-xs font-medium text-green-900 dark:text-green-200">Backup setup link (optional):</p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input readOnly value={setupLink} className="min-w-0 flex-1 rounded-md border border-green-300 bg-white px-3 py-2 text-xs text-gray-700" />
+                    <button type="button" onClick={copySetupLink} className="inline-flex items-center justify-center gap-2 rounded-md border border-green-400 px-3 py-2 text-sm font-medium text-green-900 dark:text-green-200">
+                      <Copy className="w-4 h-4" /> Copy link
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {!invitedEmailNotice && setupLink && (
             <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 space-y-2">
-              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">Setup link created — it has not been emailed.</p>
-              <p className="text-xs text-amber-800 dark:text-amber-300">Share this link privately with the invited person. It allows them to set their password.</p>
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">Setup link created — automatic email delivery failed.</p>
+              <p className="text-xs text-amber-800 dark:text-amber-300">Share this link privately with the invited person so they can set their password.</p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input readOnly value={setupLink} className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-3 py-2 text-xs text-gray-700" />
                 <button type="button" onClick={copySetupLink} className="inline-flex items-center justify-center gap-2 rounded-md border border-amber-400 px-3 py-2 text-sm font-medium text-amber-900 dark:text-amber-200">
                   <Copy className="w-4 h-4" /> Copy link
                 </button>
               </div>
-            </div>
-          )}
-          {invitedEmailNotice && (
-            <div className="rounded-md border border-green-300 bg-green-50 dark:bg-green-900/20 dark:border-green-700 p-4 space-y-1">
-              <p className="text-sm font-semibold text-green-900 dark:text-green-200">Administrator invitation created</p>
-              <p className="text-xs text-green-800 dark:text-green-300">A password setup email has been sent to <strong>{invitedEmailNotice}</strong>. Once they set their password and sign in at /smc-dashboard, their account will activate automatically.</p>
             </div>
           )}
         </section>
@@ -157,8 +206,13 @@ export default function AdminUsers() {
                       )}
                     </div>
                     <div className="ml-4">
-                      <div className="text-sm font-medium text-gray-900 dark:text-white">
+                      <div className="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-2">
                         {u.name || u.full_name || 'Admin User'}
+                        {u.invitationStatus === 'pending' && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                            Pending
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -176,7 +230,17 @@ export default function AdminUsers() {
                     {u.role || 'Unassigned'}
                   </span>
                 </td>
-                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-4">
+                  {user?.role === 'Super Admin' && u.invitationStatus === 'pending' && u.status !== 'suspended' && (
+                    <button
+                      type="button"
+                      onClick={() => handleResendInvite(u)}
+                      disabled={resendingUid === u.id}
+                      className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium disabled:opacity-50"
+                    >
+                      {resendingUid === u.id ? 'Sending...' : 'Resend Invite'}
+                    </button>
+                  )}
                   <button
                     onClick={() => handleRoleChange(u.id, u.role)}
                     disabled={u.id === user?.id || user?.role !== 'Super Admin' || !['Admin', 'Super Admin'].includes(u.role)}
