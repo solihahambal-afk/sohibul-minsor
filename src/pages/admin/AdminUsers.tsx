@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { toast } from 'react-hot-toast';
-import { UserCircle, Shield, ShieldAlert, Copy, UserPlus, Mail, CheckCircle2 } from 'lucide-react';
+import { UserCircle, Shield, ShieldAlert, Copy, UserPlus, Mail, CheckCircle2, Trash2, AlertTriangle, X } from 'lucide-react';
 import { useAdminAuth } from '../../contexts/AdminAuthContext';
 import { adminRequest } from '../../lib/customerApi';
 
@@ -12,6 +12,8 @@ export default function AdminUsers() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [isInviting, setIsInviting] = useState(false);
   const [resendingUid, setResendingUid] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [setupLink, setSetupLink] = useState('');
   const [invitedEmailNotice, setInvitedEmailNotice] = useState('');
 
@@ -119,6 +121,29 @@ export default function AdminUsers() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || user?.role !== 'Super Admin') return;
+    if (deleteTarget.id === user?.id) {
+      toast.error('You cannot delete your own account.');
+      setDeleteTarget(null);
+      return;
+    }
+    setDeletingUid(deleteTarget.id);
+    try {
+      await adminRequest(`/api/admin/users/${encodeURIComponent(deleteTarget.id)}`, 'DELETE');
+      toast.success(`Deleted admin account ${deleteTarget.email || deleteTarget.name}.`);
+      setDeleteTarget(null);
+      await fetchUsers();
+    } catch (error) {
+      console.error('Error deleting administrator:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to delete administrator account');
+    } finally {
+      setDeletingUid(null);
+    }
+  };
+
+  const superAdminCount = users.filter((item) => item.role === 'Super Admin').length;
+
   if (isLoading) {
     return (
       <div className="flex justify-center items-center h-64">
@@ -183,77 +208,103 @@ export default function AdminUsers() {
         </section>
       )}
 
-      <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700">
+      <div className="bg-white dark:bg-gray-800 shadow rounded-lg border border-gray-200 dark:border-gray-700 overflow-x-auto">
         <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
           <thead className="bg-gray-50 dark:bg-gray-900">
             <tr>
+              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Action</th>
               <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">User</th>
               <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Email</th>
               <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Role</th>
-              <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Actions</th>
+              <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">Manage</th>
             </tr>
           </thead>
           <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
-            {users.map((u) => (
-              <tr key={u.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
-                <td className="px-6 py-4 whitespace-nowrap">
-                  <div className="flex items-center">
-                    <div className="flex-shrink-0 h-10 w-10 bg-gray-100 dark:bg-gray-700 rounded-full flex items-center justify-center overflow-hidden">
-                      {u.avatar_url || u.avatarUrl ? (
-                        <img src={u.avatar_url || u.avatarUrl} alt="" className="h-full w-full object-cover" />
-                      ) : (
-                        <UserCircle className="h-6 w-6 text-gray-400" />
-                      )}
-                    </div>
-                    <div className="ml-4">
-                      <div className="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-2">
-                        {u.name || u.full_name || 'Admin User'}
-                        {u.invitationStatus === 'pending' && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                            Pending
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap">
-                  <div className="text-sm text-gray-500 dark:text-gray-400">{u.email}</div>
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap">
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                    u.role === 'Super Admin' 
-                      ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400'
-                      : 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
-                  }`}>
-                    {u.role === 'Super Admin' ? <ShieldAlert className="w-3 h-3 mr-1" /> : <Shield className="w-3 h-3 mr-1" />}
-                    {u.role || 'Unassigned'}
-                  </span>
-                </td>
-                <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-4">
-                  {user?.role === 'Super Admin' && u.invitationStatus === 'pending' && u.status !== 'suspended' && (
+            {users.map((u) => {
+              const isSelf = u.id === user?.id;
+              const isLastSuperAdmin = u.role === 'Super Admin' && superAdminCount <= 1;
+              const canDelete = user?.role === 'Super Admin' && !isSelf && !isLastSuperAdmin;
+              const deleteDisabledReason = isSelf
+                ? 'You cannot delete your own account'
+                : isLastSuperAdmin
+                  ? 'At least one Super Admin must remain active'
+                  : 'Only a Super Admin can delete accounts';
+
+              return (
+                <tr key={u.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
+                  <td className="px-4 py-4 whitespace-nowrap">
                     <button
                       type="button"
-                      onClick={() => handleResendInvite(u)}
-                      disabled={resendingUid === u.id}
-                      className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium disabled:opacity-50"
+                      onClick={() => canDelete && setDeleteTarget(u)}
+                      disabled={!canDelete || deletingUid === u.id}
+                      title={canDelete ? `Delete ${u.name || u.email}` : deleteDisabledReason}
+                      aria-label={`Delete ${u.name || u.email}`}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 hover:border-red-300 dark:border-red-900/60 dark:bg-red-900/20 dark:text-red-400 dark:hover:bg-red-900/40 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
-                      {resendingUid === u.id ? 'Sending...' : 'Resend Invite'}
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{deletingUid === u.id ? 'Deleting...' : 'Delete'}</span>
                     </button>
-                  )}
-                  <button
-                    onClick={() => handleRoleChange(u.id, u.role)}
-                    disabled={u.id === user?.id || user?.role !== 'Super Admin' || !['Admin', 'Super Admin'].includes(u.role)}
-                    className="text-gold-600 hover:text-gold-700 dark:text-gold-500 dark:hover:text-gold-400 font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    Change Role
-                  </button>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    <div className="flex items-center">
+                      <div className="flex-shrink-0 h-10 w-10 bg-gray-100 dark:bg-gray-700 rounded-full flex items-center justify-center overflow-hidden">
+                        {u.avatar_url || u.avatarUrl ? (
+                          <img src={u.avatar_url || u.avatarUrl} alt="" className="h-full w-full object-cover" />
+                        ) : (
+                          <UserCircle className="h-6 w-6 text-gray-400" />
+                        )}
+                      </div>
+                      <div className="ml-4">
+                        <div className="text-sm font-medium text-gray-900 dark:text-white flex items-center gap-2">
+                          {u.name || u.full_name || 'Admin User'}
+                          {u.invitationStatus === 'pending' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                              Pending
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    <div className="text-sm text-gray-500 dark:text-gray-400">{u.email}</div>
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                      u.role === 'Super Admin' 
+                        ? 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-400'
+                        : 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400'
+                    }`}>
+                      {u.role === 'Super Admin' ? <ShieldAlert className="w-3 h-3 mr-1" /> : <Shield className="w-3 h-3 mr-1" />}
+                      {u.role || 'Unassigned'}
+                    </span>
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-4">
+                    {user?.role === 'Super Admin' && u.invitationStatus === 'pending' && u.status !== 'suspended' && (
+                      <button
+                        type="button"
+                        onClick={() => handleResendInvite(u)}
+                        disabled={resendingUid === u.id}
+                        className="text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 font-medium disabled:opacity-50"
+                      >
+                        {resendingUid === u.id ? 'Sending...' : 'Resend Invite'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleRoleChange(u.id, u.role)}
+                      disabled={isSelf || user?.role !== 'Super Admin' || !['Admin', 'Super Admin'].includes(u.role)}
+                      className="text-gold-600 hover:text-gold-700 dark:text-gold-500 dark:hover:text-gold-400 font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Change Role
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
             {users.length === 0 && (
               <tr>
-                <td colSpan={4} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
+                <td colSpan={5} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
                   No users found.
                 </td>
               </tr>
@@ -261,6 +312,76 @@ export default function AdminUsers() {
           </tbody>
         </table>
       </div>
+
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-admin-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl bg-white dark:bg-gray-800 shadow-2xl border border-gray-200 dark:border-gray-700 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="delete-admin-title" className="text-lg font-semibold text-gray-900 dark:text-white">
+                    Delete Admin Account
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    This revokes dashboard access immediately.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !deletingUid && setDeleteTarget(null)}
+                aria-label="Close confirmation dialog"
+                className="rounded-md p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="rounded-lg bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 p-3.5 text-sm space-y-1">
+              <p className="font-semibold text-gray-900 dark:text-white">
+                {deleteTarget.name || deleteTarget.full_name || 'Admin User'}
+              </p>
+              <p className="text-gray-600 dark:text-gray-300">{deleteTarget.email}</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Role: {deleteTarget.role || 'Unassigned'}
+                {deleteTarget.invitationStatus === 'pending' ? ' (Pending Invitation)' : ''}
+              </p>
+            </div>
+
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              Are you sure you want to permanently remove this administrator account?
+            </p>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={Boolean(deletingUid)}
+                className="rounded-md border border-gray-300 dark:border-gray-600 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={Boolean(deletingUid)}
+                className="inline-flex items-center gap-2 rounded-md bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="w-4 h-4" />
+                {deletingUid ? 'Deleting...' : 'Delete Account'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

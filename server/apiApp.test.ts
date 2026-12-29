@@ -134,6 +134,9 @@ function createMockDb(seed: Record<string, Record<string, Record<string, any>>> 
         set(ref: any, data: any, opts?: any) {
           ops.push(() => ref.set(data, opts));
         },
+        delete(ref: any) {
+          ops.push(() => ref.delete());
+        },
       };
       await fn(tx);
       for (const op of ops) await op();
@@ -610,6 +613,91 @@ test('Public newsletter subscribe sends direct branded welcome email, supports u
     assert.equal(badUnsub.status, 400);
   });
 });
+
+test('DELETE /api/admin/users/:uid enforces Super Admin RBAC, blocks self-delete and last Super Admin delete, and cleans up duplicate docs and Auth', async () => {
+  const deletedAuthUids: string[] = [];
+  const db = createMockDb({
+    users: {
+      'super-1': { id: 'super-1', email: 'solihahambal@gmail.com', name: 'Super One', role: 'Super Admin', status: 'active' },
+      'super-2': { id: 'super-2', email: 'testadmin@sohibulminsorclassic.com', name: 'Super Two', role: 'Super Admin', status: 'active' },
+      'admin-1': { id: 'admin-1', email: 'staff@sohibulminsorclassic.com', name: 'Staff Admin', role: 'Admin', status: 'active' },
+      'pending-a': { id: 'pending-1', email: 'imamtech567@gmail.com', name: 'imam tech', role: 'Admin', status: 'pending', invitationStatus: 'pending' },
+      'pending-b': { id: 'pending-1', email: 'imamtech567@gmail.com', name: 'imam tech', role: 'Admin', status: 'pending', invitationStatus: 'pending' },
+    },
+    admin_access: {
+      'pending-1': { uid: 'pending-1', role: 'Admin', status: 'inactive' },
+      'super-2': { uid: 'super-2', role: 'Super Admin', status: 'active' },
+    },
+  });
+  const baseAuth = createMockAuth({
+    'token-super': { uid: 'super-1', email: 'solihahambal@gmail.com' },
+    'token-admin': { uid: 'admin-1', email: 'staff@sohibulminsorclassic.com' },
+  });
+  const auth = {
+    ...baseAuth,
+    async deleteUser(uid: string) {
+      deletedAuthUids.push(uid);
+      return baseAuth.deleteUser(uid);
+    },
+  };
+
+  const app = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+  });
+
+  await withServer(app, async (base) => {
+    // 1. Unauthenticated -> 401
+    const unauth = await fetch(`${base}/api/admin/users/pending-1`, { method: 'DELETE' });
+    assert.equal(unauth.status, 401);
+
+    // 2. Regular Admin -> 403
+    const forbidden = await fetch(`${base}/api/admin/users/pending-1`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer token-admin' },
+    });
+    assert.equal(forbidden.status, 403);
+
+    // 3. Super Admin deleting self -> 400
+    const selfDel = await fetch(`${base}/api/admin/users/super-1`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(selfDel.status, 400);
+
+    // 4. Deleting unknown user -> 404
+    const missing = await fetch(`${base}/api/admin/users/does-not-exist`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(missing.status, 404);
+
+    // 5. Super Admin deletes pending Admin with duplicate docs -> 200, both docs & admin_access & Auth removed, audit logged
+    const delPending = await fetch(`${base}/api/admin/users/pending-1`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(delPending.status, 200);
+    const delData = await delPending.json();
+    assert.equal(delData.success, true);
+    assert.equal(delData.deletedUid, 'pending-1');
+    assert.equal(db._collections.get('users')?.has('pending-a'), false);
+    assert.equal(db._collections.get('users')?.has('pending-b'), false);
+    assert.equal(db._collections.get('admin_access')?.has('pending-1'), false);
+    assert.ok(deletedAuthUids.includes('pending-1'));
+
+    const auditLogs = Array.from(db._collections.get('admin_audit_logs')?.values() || []);
+    assert.ok(auditLogs.some((entry) => entry.action === 'administrator_deleted' && entry.targetUid === 'pending-1'));
+
+    // 6. Super Admin deletes second Super Admin while super-1 still remains -> 200
+    const delSecondSuper = await fetch(`${base}/api/admin/users/super-2`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer token-super' },
+    });
+    assert.equal(delSecondSuper.status, 200);
+    assert.equal(db._collections.get('users')?.has('super-2'), false);
+  });
+});
+
 
 
 

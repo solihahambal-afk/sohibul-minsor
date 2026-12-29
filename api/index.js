@@ -1,4 +1,4 @@
-// server/apiApp.ts
+// server/apiApp.ts (Vercel ESM bundle)
 import express from "express";
 import cors from "cors";
 import { FieldValue } from "firebase-admin/firestore";
@@ -802,6 +802,83 @@ function createApiApp(deps = {}) {
       if (error?.message === "PENDING_INVITATION_ROLE_LOCKED") return res.status(409).json({ error: "A pending invitation must be accepted as Admin before any role change." });
       console.error(error);
       return res.status(500).json({ error: "Could not update the user role." });
+    }
+  });
+  app.delete("/api/admin/users/:uid", requireAdmin, async (req, res) => {
+    try {
+      const ctx = req.adminContext;
+      if (ctx.role !== "Super Admin") {
+        return res.status(403).json({ error: "Only a Super Admin can delete administrator accounts." });
+      }
+      const targetUid = String(req.params.uid || "").trim();
+      if (!targetUid || targetUid.length > 128 || targetUid.includes("/")) {
+        return res.status(400).json({ error: "Invalid administrator ID." });
+      }
+      if (targetUid === ctx.uid) {
+        return res.status(400).json({ error: "You cannot delete your own account." });
+      }
+      const usersQuery = ctx.db.collection("users").where("id", "==", targetUid);
+      const auditRef = ctx.db.collection("admin_audit_logs").doc();
+      let deletedProfile = null;
+      await ctx.db.runTransaction(async (transaction) => {
+        const usersSnap = await transaction.get(usersQuery);
+        if (usersSnap.empty) {
+          throw new Error("USER_NOT_FOUND");
+        }
+        const { primary } = resolveUserProfileDocs(usersSnap.docs, targetUid);
+        const targetRole = String(primary?.role || "Unassigned");
+        if (targetRole === "Super Admin") {
+          const superAdmins = await transaction.get(ctx.db.collection("users").where("role", "==", "Super Admin"));
+          const uniqueSuperAdminUids = new Set(
+            superAdmins.docs.map((item) => String(item.data()?.id || item.id))
+          );
+          if (uniqueSuperAdminUids.size <= 1) {
+            throw new Error("LAST_SUPER_ADMIN");
+          }
+        }
+        deletedProfile = {
+          email: String(primary?.email || ""),
+          name: String(primary?.name || primary?.full_name || "Admin User"),
+          role: targetRole
+        };
+        for (const docSnap of usersSnap.docs) {
+          transaction.delete(docSnap.ref);
+        }
+        transaction.delete(ctx.db.collection("admin_access").doc(targetUid));
+        transaction.set(auditRef, {
+          action: "administrator_deleted",
+          actorUid: ctx.uid,
+          targetUid,
+          targetEmail: deletedProfile.email,
+          targetRole: deletedProfile.role,
+          createdAt: FieldValue.serverTimestamp()
+        });
+      });
+      let authDeleted = false;
+      try {
+        const services = resolveAdminServices();
+        await services.auth.deleteUser(targetUid);
+        authDeleted = true;
+      } catch (authErr) {
+        const code = String(authErr?.code || "");
+        const msg = String(authErr?.message || "");
+        if (code === "auth/user-not-found") {
+          authDeleted = true;
+        } else {
+          console.error("Could not delete Firebase Auth account after profile removal:", code || msg);
+        }
+      }
+      return res.json({
+        success: true,
+        deletedUid: targetUid,
+        email: deletedProfile?.email || "",
+        authDeleted
+      });
+    } catch (error) {
+      if (error?.message === "USER_NOT_FOUND") return res.status(404).json({ error: "Administrator account not found." });
+      if (error?.message === "LAST_SUPER_ADMIN") return res.status(409).json({ error: "At least one Super Admin must remain active." });
+      console.error("Could not delete administrator account:", error);
+      return res.status(500).json({ error: "Could not delete the administrator account. Please try again." });
     }
   });
   const contactAttempts = /* @__PURE__ */ new Map();
