@@ -24,6 +24,75 @@ export interface EmailDispatchResult {
   provider: 'resend' | 'gmail' | 'none';
 }
 
+export function formatFromAddress(rawFrom: string, defaultName = 'Sohibul Minsor Classic'): string {
+  const cleaned = String(rawFrom || '').trim();
+  if (!cleaned) return `${defaultName} <onboarding@resend.dev>`;
+  if (cleaned.includes('<') && cleaned.includes('>')) {
+    return cleaned;
+  }
+  return `${defaultName} <${cleaned}>`;
+}
+
+export function extractBareEmail(rawFrom: string): string {
+  const cleaned = String(rawFrom || '').trim();
+  const match = cleaned.match(/<([^>]+)>/);
+  return (match ? match[1] : cleaned).trim();
+}
+
+export interface SmtpCandidate {
+  user: string;
+  pass: string;
+  host: string;
+  port: number;
+}
+
+export function buildSmtpCandidates(env: NodeJS.ProcessEnv = process.env): SmtpCandidate[] {
+  const gmailUser = String(env.GMAIL_USER || '').trim();
+  const gmailPass = String(env.GMAIL_APP_PASSWORD || '').trim().replace(/\s+/g, '');
+  const smtpUser = String(env.SMTP_USER || '').trim();
+  const smtpPassRaw = String(env.SMTP_PASS || '').trim();
+  const smtpHost = String(env.SMTP_HOST || '').trim();
+  const smtpPort = Number(env.SMTP_PORT || 465);
+
+  const candidates: SmtpCandidate[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (user: string, pass: string, host: string, port: number) => {
+    if (!user || !pass) return;
+    const normalizedPass = !host && /^[a-z0-9]{4}(?:\s+[a-z0-9]{4}){3}$/i.test(pass)
+      ? pass.replace(/\s+/g, '')
+      : pass;
+    const key = `${user.toLowerCase()}|${host.toLowerCase()}|${port}|${normalizedPass.length}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ user, pass: normalizedPass, host, port });
+  };
+
+  // 1. Explicit Gmail pair when both GMAIL_USER and GMAIL_APP_PASSWORD are set
+  if (gmailUser && gmailPass) {
+    pushUnique(gmailUser, gmailPass, '', 465);
+  }
+  // 2. Explicit SMTP pair when both SMTP_USER and SMTP_PASS are set
+  if (smtpUser && smtpPassRaw) {
+    pushUnique(smtpUser, smtpPassRaw, smtpHost, smtpPort);
+  }
+  // 3. Fallback pairing GMAIL_USER with SMTP_PASS (common Vercel setup when GMAIL_APP_PASSWORD isn't separately named)
+  if (gmailUser && smtpPassRaw) {
+    pushUnique(gmailUser, smtpPassRaw, '', 465);
+  }
+
+  return candidates;
+}
+
+function sanitizeMailError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return raw
+    .replace(/re_[A-Za-z0-9_-]{8,}/g, '[redacted]')
+    .replace(/\b[a-z0-9]{16}\b/gi, (m) => (/[a-z]/i.test(m) && /\d/.test(m) ? '[redacted]' : m))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
 export interface ApiAppDependencies {
   getAdminServices?: typeof getAdminServices;
   loadFirebaseConfig?: typeof loadFirebaseConfig;
@@ -318,6 +387,17 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
     return sendRequest(false);
   };
 
+  const generateSafePasswordSetupLink = async (authService: any, email: string, continueUrl: string): Promise<string> => {
+    if (continueUrl) {
+      try {
+        return await authService.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+      } catch (linkErr: any) {
+        console.error('generatePasswordResetLink with continueUrl failed, retrying without continueUrl:', linkErr?.code || linkErr?.message || linkErr);
+      }
+    }
+    return await authService.generatePasswordResetLink(email);
+  };
+
   const deliverAdminInvitationEmail = async ({
     email,
     name,
@@ -330,18 +410,24 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
     continueUrl: string;
     services: { auth: any; db: any };
     alreadySentAuthEmail?: boolean;
-  }): Promise<{ emailSent: boolean; deliveryMethod: 'branded_email' | 'auth_email' | 'manual_link'; setupLink: string | null }> => {
+  }): Promise<{
+    emailSent: boolean;
+    deliveryMethod: 'branded_email' | 'auth_email' | 'manual_link';
+    provider: 'resend' | 'gmail' | 'firebase_auth' | 'none';
+    setupLink: string | null;
+    fallbackReason: string | null;
+  }> => {
     const hasCustomMailer = Boolean(
       deps.dispatchEmail ||
       process.env.RESEND_API_KEY ||
-      process.env.GMAIL_APP_PASSWORD ||
-      (process.env.SMTP_USER && process.env.SMTP_PASS)
+      buildSmtpCandidates().length > 0
     );
     let generatedLink: string | null = null;
+    let customMailerError: string | null = null;
 
     if (hasCustomMailer) {
       try {
-        generatedLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+        generatedLink = await generateSafePasswordSetupLink(services.auth, email, continueUrl);
         const inviteHtml = generateEmailTemplate(
           'Administrator Invitation — Sohibul Minsor Classic',
           `
@@ -399,22 +485,42 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
           direct: true,
         });
         if (result.sent) {
-          return { emailSent: true, deliveryMethod: 'branded_email', setupLink: generatedLink };
+          return {
+            emailSent: true,
+            deliveryMethod: 'branded_email',
+            provider: result.provider,
+            setupLink: generatedLink,
+            fallbackReason: null,
+          };
         }
+        customMailerError = 'Email provider returned no successful deliveries.';
       } catch (mailError: any) {
-        console.error('Branded invitation email delivery failed, falling back to auth email:', mailError?.message || mailError);
+        customMailerError = sanitizeMailError(mailError) || 'Custom email delivery failed.';
+        console.error('Branded invitation email delivery failed, falling back to auth email:', customMailerError);
       }
     }
 
     if (alreadySentAuthEmail) {
-      return { emailSent: true, deliveryMethod: 'auth_email', setupLink: null };
+      return {
+        emailSent: true,
+        deliveryMethod: 'auth_email',
+        provider: 'firebase_auth',
+        setupLink: null,
+        fallbackReason: customMailerError,
+      };
     }
 
     try {
       const authEmailSent = await sendFirebasePasswordSetupEmail(email, continueUrl);
       if (authEmailSent) {
         // sendOobCode issues a fresh code directly to the recipient's email, so do not expose any superseded link.
-        return { emailSent: true, deliveryMethod: 'auth_email', setupLink: null };
+        return {
+          emailSent: true,
+          deliveryMethod: 'auth_email',
+          provider: 'firebase_auth',
+          setupLink: null,
+          fallbackReason: customMailerError,
+        };
       }
     } catch (authEmailError: any) {
       console.error('Direct password setup email failed:', authEmailError?.message || authEmailError);
@@ -422,13 +528,19 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
 
     if (!generatedLink) {
       try {
-        generatedLink = await services.auth.generatePasswordResetLink(email, { url: continueUrl, handleCodeInApp: false });
+        generatedLink = await generateSafePasswordSetupLink(services.auth, email, continueUrl);
       } catch {
         generatedLink = null;
       }
     }
 
-    return { emailSent: false, deliveryMethod: 'manual_link', setupLink: generatedLink };
+    return {
+      emailSent: false,
+      deliveryMethod: 'manual_link',
+      provider: 'none',
+      setupLink: generatedLink,
+      fallbackReason: customMailerError,
+    };
   };
 
   app.post('/api/admin/users/invite', requireAdmin, async (req, res) => {
@@ -536,6 +648,8 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
         setupLink: delivery.setupLink,
         emailSent: delivery.emailSent,
         deliveryMethod: delivery.deliveryMethod,
+        provider: delivery.provider,
+        fallbackReason: delivery.fallbackReason,
       });
     } catch (error: any) {
       if (createdUid && createdViaAdminAuth) {
@@ -592,7 +706,9 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
         name,
         emailSent: delivery.emailSent,
         deliveryMethod: delivery.deliveryMethod,
+        provider: delivery.provider,
         setupLink: delivery.setupLink,
+        fallbackReason: delivery.fallbackReason,
       });
     } catch (error) {
       console.error('Could not resend administrator invitation:', error);
@@ -1270,16 +1386,18 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
       .filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(item));
     if (validRecipients.length === 0) return { successes: 0, failures: 0, sent: false, provider: 'none' };
 
-    let lastError: unknown = null;
+    const providerErrors: string[] = [];
 
     if (process.env.RESEND_API_KEY) {
       try {
         const { Resend } = await import('resend');
-        const resend = new Resend(process.env.RESEND_API_KEY);
-        const fromEmail = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+        const resend = new Resend(process.env.RESEND_API_KEY.trim());
+        const rawFrom = process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev';
+        const formattedFrom = formatFromAddress(rawFrom);
+        const bareFrom = extractBareEmail(rawFrom) || 'onboarding@resend.dev';
         if (direct && validRecipients.length === 1) {
           const resp = await resend.emails.send({
-            from: `Sohibul Minsor Classic <${fromEmail}>`,
+            from: formattedFrom,
             to: [validRecipients[0]],
             subject,
             html,
@@ -1294,8 +1412,8 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
         for (let i = 0; i < validRecipients.length; i += chunkSize) {
           const chunk = validRecipients.slice(i, i + chunkSize);
           const resp = await resend.emails.send({
-            from: `Sohibul Minsor Classic <${fromEmail}>`,
-            to: fromEmail,
+            from: formattedFrom,
+            to: bareFrom,
             bcc: chunk,
             subject,
             html,
@@ -1307,50 +1425,56 @@ export function createApiApp(deps: ApiAppDependencies = {}) {
         }
         return { successes, failures: 0, sent: successes > 0, provider: 'resend' };
       } catch (resendError: any) {
-        lastError = resendError;
-        console.error('Resend delivery failed, attempting SMTP/Gmail fallback if configured:', resendError?.message || resendError);
+        const msg = sanitizeMailError(resendError) || 'Resend failed';
+        providerErrors.push(`Resend: ${msg}`);
+        console.error('Resend delivery failed, attempting SMTP/Gmail fallback if configured:', msg);
       }
     }
 
-    const smtpUser = (process.env.GMAIL_USER || process.env.SMTP_USER || '').trim();
-    const smtpPass = (process.env.GMAIL_APP_PASSWORD || process.env.SMTP_PASS || '').trim();
-    if (smtpUser && smtpPass) {
+    const smtpCandidates = buildSmtpCandidates();
+    if (smtpCandidates.length > 0) {
       const nodemailer = (await import('nodemailer')).default;
-      const smtpHost = (process.env.SMTP_HOST || '').trim();
-      const smtpPort = Number(process.env.SMTP_PORT || 465);
-      const transporter = smtpHost
-        ? nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: smtpPort === 465,
-            auth: { user: smtpUser, pass: smtpPass },
-          })
-        : nodemailer.createTransport({
-            service: 'gmail',
-            auth: { user: smtpUser, pass: smtpPass },
-          });
+      for (const candidate of smtpCandidates) {
+        try {
+          const transporter = candidate.host
+            ? nodemailer.createTransport({
+                host: candidate.host,
+                port: candidate.port,
+                secure: candidate.port === 465,
+                auth: { user: candidate.user, pass: candidate.pass },
+              })
+            : nodemailer.createTransport({
+                service: 'gmail',
+                auth: { user: candidate.user, pass: candidate.pass },
+              });
 
-      if (direct && validRecipients.length === 1) {
-        await transporter.sendMail({
-          from: `"Sohibul Minsor Classic" <${smtpUser}>`,
-          to: validRecipients[0],
-          subject,
-          html,
-        });
-      } else {
-        await transporter.sendMail({
-          from: `"Sohibul Minsor Classic" <${smtpUser}>`,
-          to: smtpUser,
-          bcc: validRecipients,
-          subject,
-          html,
-        });
+          if (direct && validRecipients.length === 1) {
+            await transporter.sendMail({
+              from: `"Sohibul Minsor Classic" <${candidate.user}>`,
+              to: validRecipients[0],
+              subject,
+              html,
+            });
+          } else {
+            await transporter.sendMail({
+              from: `"Sohibul Minsor Classic" <${candidate.user}>`,
+              to: candidate.user,
+              bcc: validRecipients,
+              subject,
+              html,
+            });
+          }
+          return { successes: validRecipients.length, failures: 0, sent: true, provider: 'gmail' };
+        } catch (smtpError: any) {
+          const msg = sanitizeMailError(smtpError) || 'SMTP failed';
+          providerErrors.push(`SMTP (${candidate.user}): ${msg}`);
+          console.error(`SMTP delivery failed for ${candidate.user}:`, msg);
+        }
       }
-      return { successes: validRecipients.length, failures: 0, sent: true, provider: 'gmail' };
     }
 
-    if (lastError) {
-      throw lastError;
+    if (providerErrors.length > 0) {
+      throw new Error(providerErrors.join(' | '));
     }
 
     return { successes: 0, failures: 0, sent: false, provider: 'none' };

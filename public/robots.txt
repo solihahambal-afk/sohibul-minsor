@@ -1,4 +1,9 @@
 User-agent: *
 Allow: /
+Disallow: /admin/
+Disallow: /smc-dashboard
+Disallow: /reset-password
+Disallow: /unsubscribe
+Disallow: /api/
 
 Sitemap: https://www.sohibulminsorclassic.com/sitemap.xml

@@ -16,6 +16,11 @@ export default function AdminUsers() {
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [setupLink, setSetupLink] = useState('');
   const [invitedEmailNotice, setInvitedEmailNotice] = useState('');
+  const [deliveryMeta, setDeliveryMeta] = useState<{
+    deliveryMethod?: string;
+    provider?: string;
+    fallbackReason?: string | null;
+  } | null>(null);
 
   const fetchUsers = async () => {
     setIsLoading(true);
@@ -40,17 +45,34 @@ export default function AdminUsers() {
     setIsInviting(true);
     setSetupLink('');
     setInvitedEmailNotice('');
+    setDeliveryMeta(null);
     try {
-      const result = await adminRequest<{ setupLink?: string | null; emailSent?: boolean; email: string }>('/api/admin/users/invite', 'POST', {
+      const result = await adminRequest<{
+        setupLink?: string | null;
+        emailSent?: boolean;
+        email: string;
+        deliveryMethod?: string;
+        provider?: string;
+        fallbackReason?: string | null;
+      }>('/api/admin/users/invite', 'POST', {
         name: inviteName.trim(),
         email: inviteEmail.trim(),
+      });
+      setDeliveryMeta({
+        deliveryMethod: result.deliveryMethod,
+        provider: result.provider,
+        fallbackReason: result.fallbackReason || null,
       });
       if (result.emailSent) {
         setInvitedEmailNotice(result.email);
         if (result.setupLink) {
           setSetupLink(result.setupLink);
         }
-        toast.success(`Invitation and setup link emailed directly to ${result.email}.`);
+        toast.success(
+          result.deliveryMethod === 'branded_email'
+            ? `Invitation emailed directly to ${result.email}.`
+            : `Fallback password setup email requested for ${result.email}.`
+        );
       } else if (result.setupLink) {
         setSetupLink(result.setupLink);
         toast.success('Admin account created. Copy the setup link and share it securely.');
@@ -71,17 +93,34 @@ export default function AdminUsers() {
     setResendingUid(targetUser.id);
     setSetupLink('');
     setInvitedEmailNotice('');
+    setDeliveryMeta(null);
     try {
-      const result = await adminRequest<{ setupLink?: string | null; emailSent?: boolean; email: string }>(
+      const result = await adminRequest<{
+        setupLink?: string | null;
+        emailSent?: boolean;
+        email: string;
+        deliveryMethod?: string;
+        provider?: string;
+        fallbackReason?: string | null;
+      }>(
         `/api/admin/users/${encodeURIComponent(targetUser.id)}/resend-invite`,
         'POST'
       );
+      setDeliveryMeta({
+        deliveryMethod: result.deliveryMethod,
+        provider: result.provider,
+        fallbackReason: result.fallbackReason || null,
+      });
       if (result.emailSent) {
         setInvitedEmailNotice(result.email);
         if (result.setupLink) {
           setSetupLink(result.setupLink);
         }
-        toast.success(`Invitation email resent directly to ${result.email}.`);
+        toast.success(
+          result.deliveryMethod === 'branded_email'
+            ? `Invitation email resent directly to ${result.email}.`
+            : `Fallback password setup email requested for ${result.email}.`
+        );
       } else if (result.setupLink) {
         setSetupLink(result.setupLink);
         toast.success('New setup link created. Copy and share it privately.');
@@ -170,14 +209,15 @@ export default function AdminUsers() {
               <Mail className="w-4 h-4" /> {isInviting ? 'Sending...' : 'Send Admin Invitation'}
             </button>
           </form>
-          {invitedEmailNotice && (
+          {invitedEmailNotice && deliveryMeta?.deliveryMethod !== 'auth_email' && (
             <div className="rounded-md border border-green-300 bg-green-50 dark:bg-green-900/20 dark:border-green-700 p-4 space-y-3">
               <div className="space-y-1">
                 <p className="text-sm font-semibold text-green-900 dark:text-green-200 flex items-center gap-1.5">
                   <CheckCircle2 className="w-4 h-4" /> Invitation email sent to {invitedEmailNotice}
+                  {deliveryMeta?.provider === 'resend' ? ' (via Resend)' : deliveryMeta?.provider === 'gmail' ? ' (via Gmail SMTP)' : ''}
                 </p>
                 <p className="text-xs text-green-800 dark:text-green-300">
-                  The password setup link has been emailed directly to <strong>{invitedEmailNotice}</strong> (ask them to check Inbox or Spam). Once they set their password and sign in at /smc-dashboard, their Admin account activates automatically.
+                  The branded password setup link has been emailed directly to <strong>{invitedEmailNotice}</strong> (ask them to check Inbox or Spam). Once they set their password and sign in at /smc-dashboard, their Admin account activates automatically.
                 </p>
               </div>
               {setupLink && (
@@ -193,9 +233,29 @@ export default function AdminUsers() {
               )}
             </div>
           )}
+          {invitedEmailNotice && deliveryMeta?.deliveryMethod === 'auth_email' && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 space-y-2">
+              <p className="text-sm font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4" /> Sent via Firebase fallback email to {invitedEmailNotice}
+              </p>
+              <p className="text-xs text-amber-800 dark:text-amber-300">
+                Your custom Resend/SMTP mailer did not accept this message, so Firebase&apos;s default password-reset email was triggered instead (check Spam/Junk).
+              </p>
+              {deliveryMeta.fallbackReason && (
+                <p className="text-xs font-mono text-amber-900 dark:text-amber-200 bg-amber-100/70 dark:bg-amber-900/40 rounded px-2.5 py-1.5 break-words">
+                  Mailer details: {deliveryMeta.fallbackReason}
+                </p>
+              )}
+            </div>
+          )}
           {!invitedEmailNotice && setupLink && (
             <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 p-4 space-y-2">
               <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">Setup link created — automatic email delivery failed.</p>
+              {deliveryMeta?.fallbackReason && (
+                <p className="text-xs font-mono text-amber-900 dark:text-amber-200 bg-amber-100/70 dark:bg-amber-900/40 rounded px-2.5 py-1.5 break-words">
+                  Mailer details: {deliveryMeta.fallbackReason}
+                </p>
+              )}
               <p className="text-xs text-amber-800 dark:text-amber-300">Share this link privately with the invited person so they can set their password.</p>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input readOnly value={setupLink} className="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-3 py-2 text-xs text-gray-700" />

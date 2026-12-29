@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomBytes, scryptSync } from 'node:crypto';
 import {
+  buildSmtpCandidates,
   createApiApp,
   escapeHtml,
+  formatFromAddress,
   isAllowedOrigin,
   TRACKING_CODE_REGEX,
   verifyLegacyPin,
@@ -697,6 +699,73 @@ test('DELETE /api/admin/users/:uid enforces Super Admin RBAC, blocks self-delete
     assert.equal(db._collections.get('users')?.has('super-2'), false);
   });
 });
+
+test('Email helpers normalize From headers, pair SMTP credentials cleanly, and retry reset links without continueUrl', async () => {
+  assert.equal(
+    formatFromAddress('info@sohibulminsorclassic.com'),
+    'Sohibul Minsor Classic <info@sohibulminsorclassic.com>'
+  );
+  assert.equal(
+    formatFromAddress('Sohibul Minsor Classic <info@sohibulminsorclassic.com>'),
+    'Sohibul Minsor Classic <info@sohibulminsorclassic.com>'
+  );
+
+  const candidates = buildSmtpCandidates({
+    GMAIL_USER: 'solihahambal@gmail.com',
+    SMTP_USER: 'sohibulminsorhelpdesk@gmail.com',
+    SMTP_PASS: 'abcd efgh ijkl mnop',
+  });
+  assert.equal(candidates.length, 2);
+  assert.equal(candidates[0].user, 'sohibulminsorhelpdesk@gmail.com');
+  assert.equal(candidates[0].pass, 'abcdefghijklmnop');
+  assert.equal(candidates[1].user, 'solihahambal@gmail.com');
+  assert.equal(candidates[1].pass, 'abcdefghijklmnop');
+
+  const db = createMockDb({
+    users: {
+      'super-1': { id: 'super-1', email: 'solihahambal@gmail.com', name: 'Super Admin', role: 'Super Admin', status: 'active' },
+    },
+  });
+  const baseAuth = createMockAuth({
+    'token-super': { uid: 'super-1', email: 'solihahambal@gmail.com' },
+  });
+  let linkCalls = 0;
+  const auth = {
+    ...baseAuth,
+    async generatePasswordResetLink(email: string, settings?: any) {
+      linkCalls += 1;
+      if (settings?.url) {
+        const err: any = new Error('Domain not whitelisted');
+        err.code = 'auth/unauthorized-continue-uri';
+        throw err;
+      }
+      return `https://sohibul-minsor-classic.firebaseapp.com/__/auth/action?mode=resetPassword&email=${encodeURIComponent(email)}`;
+    },
+  };
+  const sentEmails: any[] = [];
+  const app = createApiApp({
+    getAdminServices: () => ({ auth: auth as any, db: db as any }),
+    dispatchEmail: async (params) => {
+      sentEmails.push(params);
+      return { successes: 1, failures: 0, sent: true, provider: 'resend' };
+    },
+  });
+
+  await withServer(app, async (base) => {
+    const res = await fetch(`${base}/api/admin/users/invite`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer token-super', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Fallback Test', email: 'fallback@gmail.com' }),
+    });
+    assert.equal(res.status, 201);
+    const data = await res.json();
+    assert.equal(linkCalls, 2);
+    assert.equal(data.deliveryMethod, 'branded_email');
+    assert.equal(data.provider, 'resend');
+    assert.equal(sentEmails.length, 1);
+  });
+});
+
 
 
 

@@ -28,6 +28,7 @@ import AdminCustomers from './pages/admin/AdminCustomers';
 import TrackServicePage from './pages/TrackServicePage';
 import UnsubscribePage from './pages/UnsubscribePage';
 import LoadingScreen from './components/LoadingScreen';
+import RouteSeoManager from './components/RouteSeoManager';
 
 const SuperAdminRoute = ({ children }: { children: React.ReactNode }) => {
   const { user } = useAdminAuth();
@@ -42,6 +43,7 @@ export default function App() {
     <AdminAuthProvider>
       <LoadingScreen>
         <BrowserRouter>
+        <RouteSeoManager />
         <Routes>
           <Route path="/" element={<Layout />}>
             <Route index element={<HomePage />} />
